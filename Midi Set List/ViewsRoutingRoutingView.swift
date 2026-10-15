@@ -25,24 +25,29 @@ struct RoutingView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if !store.isExternalInterfaceConnected {
-                    noInterfaceView
-                } else if store.channels.isEmpty {
-                    emptyStateView
-                } else {
-                    channelScrollView
+            VStack(spacing: 0) {
+                Group {
+                    if !store.isExternalInterfaceConnected {
+                        noInterfaceView
+                    } else if store.channels.isEmpty {
+                        emptyStateView
+                    } else {
+                        channelScrollView
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if store.isExternalInterfaceConnected {
+                    latencyBar
                 }
             }
             .navigationTitle("Routing")
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
             .toolbar { toolbar }
             .sheet(isPresented: $showingAddChannel) { AddChannelSheet() }
             .sheet(isPresented: $showingMixPresets) { MixPresetsSheet() }
             .sheet(isPresented: $showingAIMix) { MixLevelsSheet() }
             .task { store.enableInputEnumeration() }
-            .safeAreaInset(edge: .bottom) {
-                if store.isExternalInterfaceConnected { latencyBar }
-            }
         }
     }
 
@@ -110,15 +115,26 @@ struct RoutingView: View {
     }
 
     private var channelScrollView: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(store.channels) { ch in ChannelStripView(channelID: ch.id) }
-                MetronomeStripView()
+        // GeometryReader measures the bounded height so we can size strips explicitly.
+        // A horizontal ScrollView uses content natural height (not proposed height) for
+        // its own vertical size, so frame(maxHeight: .infinity) on the HStack creates a
+        // circular dependency. Explicit heights from geo.size break the cycle.
+        GeometryReader { geo in
+            let stripHeight = max(0, geo.size.height - 32)  // 16pt top + 16pt bottom margins
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(store.channels) { ch in
+                        ChannelStripView(channelID: ch.id)
+                            .frame(height: stripHeight)
+                    }
+                    CombinedAuxStripView()
+                        .frame(height: stripHeight)
+                }
+                .padding(.horizontal, 16)
             }
-            .padding(16)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .contentMargins(.vertical, 16, for: .scrollContent)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -195,11 +211,14 @@ struct ChannelStripView: View {
     @State private var showingWizard = false
     /// FX row a drag is hovering over, highlighted as the drop spot
     @State private var fxDropTarget: Int?
+    @State private var showingDuplicate = false
+    @State private var snippetDuration = 4
     /// Shared by every strip so they flip together and stay lined up side by side
     @AppStorage("routingFXExpanded") private var fxExpanded = false
 
     private let store = AudioRoutingStore.shared
     private let engine = AudioRoutingEngine.shared
+    private let recorder = SnippetRecorder.shared
 
     private var channel: AudioChannel {
         store.channels.first { $0.id == channelID } ?? AudioChannel()
@@ -211,18 +230,22 @@ struct ChannelStripView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            stripHeader
-            Divider()
-            fxSlots
-            Divider()
-            stripFooter
-            Divider()
-            macroSection
-            stripFader
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                stripHeader
+                Divider()
+                soundCheckBar
+                Divider()
+                fxSlots
+                Divider()
+                stripFooter
+                Divider()
+                macroSection
+                stripFader
+            }
+            .frame(width: fxExpanded ? 270 : 185)
+            .animation(.snappy, value: fxExpanded)
         }
-        .frame(width: fxExpanded ? 270 : 185)
-        .animation(.snappy, value: fxExpanded)
         .frame(maxHeight: .infinity, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -250,6 +273,7 @@ struct ChannelStripView: View {
             FXSlotEditorSheet(
                 slot: channel.slots[target.slotIndex],
                 liveUnit: engine.liveAudioUnit(channelID: channelID, slotIndex: target.slotIndex),
+                fetchLiveUnit: { engine.liveAudioUnit(channelID: channelID, slotIndex: target.slotIndex) },
                 channelHasPitchGuide: channel.slots.hasPitchGuide,
                 makeRoomFor: store.channels.filter { $0.id != channelID }.map { other in
                     MakeRoomCandidate(
@@ -261,8 +285,9 @@ struct ChannelStripView: View {
                 },
                 ownInstrument: channel.toneInstrument
             ) { updatedSlot in
-                let typeChanged = updatedSlot.type != channel.slots[target.slotIndex].type
-                var c = channel
+                // Read current channel fresh to avoid stale capture when onSave is called mid-edit
+                guard var c = store.channels.first(where: { $0.id == channelID }) else { return }
+                let typeChanged = updatedSlot.type != c.slots[target.slotIndex].type
                 c.slots[target.slotIndex] = updatedSlot
                 // A Harmony using the Pitch Guide's settings follows it (store.update does the
                 // same; done here too so the engine below gets the synced slots)
@@ -282,6 +307,9 @@ struct ChannelStripView: View {
         }
         .sheet(isPresented: $showingWizard) {
             ChannelWizardSheet(channelID: channelID)
+        }
+        .sheet(isPresented: $showingDuplicate) {
+            DuplicateChannelSheet(channel: channel)
         }
         .alert("Save Preset", isPresented: $showingMacroSave) {
             TextField("Name", text: $newMacroName)
@@ -310,6 +338,11 @@ struct ChannelStripView: View {
 
                 ChannelWizardButton(channel: channel, isPresented: $showingWizard)
 
+                Button { showingDuplicate = true } label: {
+                    Image(systemName: "doc.on.doc").foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Duplicate Channel")
+
                 Button(role: .destructive) {
                     confirmingRemove = true
                 } label: {
@@ -324,8 +357,31 @@ struct ChannelStripView: View {
                 }
             }
 
-            Text(store.inputPort(for: channel)?.displayName ?? "Input \(channel.inputIndex + 1)")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("In").font(.caption).foregroundStyle(.secondary)
+                if store.availableInputs.isEmpty {
+                    Text(store.inputPort(for: channel)?.displayName ?? "Input \(channel.inputIndex + 1)")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    Picker("Input", selection: Binding(
+                        get: { channel.inputIndex },
+                        set: { val in
+                            var c = channel; c.inputIndex = val; c.isStereoLinked = false
+                            store.update(c)
+                            engine.syncChannel(channelID)
+                        }
+                    )) {
+                        ForEach(store.availableInputs) { port in
+                            Text(port.displayName).tag(port.monoIndex)
+                        }
+                    }
+                    .pickerStyle(.menu).font(.caption)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
 
             MixerLinkControls(channel: channel)
 
@@ -395,6 +451,19 @@ struct ChannelStripView: View {
                         } onBypassToggle: {
                             toggleBypass(i)
                         }
+                        .background(fxDropTarget == i ? Color.accentColor.opacity(0.15) : .clear)
+                        .draggable("\(channelID.uuidString):\(i)")
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let parts = items.first?.split(separator: ":"), parts.count == 2,
+                                  String(parts[0]) == channelID.uuidString,
+                                  let src = Int(parts[1]), (0..<6).contains(src), src != i
+                            else { return false }
+                            moveFXSlot(from: src, to: i)
+                            return true
+                        } isTargeted: { targeted in
+                            if targeted { fxDropTarget = i } else if fxDropTarget == i { fxDropTarget = nil }
+                        }
+                        .modifier(FXDeleteMenu(hasEffect: channel.slots[i].type != nil) { removeFXSlot(i) })
                     }
                 }
                 .padding(8)
@@ -421,13 +490,7 @@ struct ChannelStripView: View {
                     } isTargeted: { targeted in
                         if targeted { fxDropTarget = i } else if fxDropTarget == i { fxDropTarget = nil }
                     }
-                    .contextMenu {
-                        if channel.slots[i].type != nil {
-                            Button(role: .destructive) { removeFXSlot(i) } label: {
-                                Label("Remove Effect", systemImage: "trash")
-                            }
-                        }
-                    }
+                    .modifier(FXDeleteMenu(hasEffect: channel.slots[i].type != nil) { removeFXSlot(i) })
                     if i < 5 { Divider() }
                 }
             }
@@ -461,13 +524,118 @@ struct ChannelStripView: View {
         if engine.isRunning { engine.syncChannel(channelID) }
     }
 
+    // MARK: Sound Check
+
+    private var soundCheckBar: some View {
+        HStack(spacing: 6) {
+            switch recorder.state(for: channelID) {
+            case .idle:
+                // Duration menu
+                Menu {
+                    ForEach([2, 4, 8, 16], id: \.self) { sec in
+                        Button { snippetDuration = sec } label: {
+                            Label("\(sec) seconds", systemImage: snippetDuration == sec ? "checkmark" : "")
+                        }
+                    }
+                } label: {
+                    Text("\(snippetDuration)s")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!engine.isRunning)
+
+                Button {
+                    recorder.startRecording(channelID: channelID, duration: Double(snippetDuration))
+                } label: {
+                    Label("Record", systemImage: "record.circle")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(.red)
+                .disabled(!engine.isRunning)
+
+                Spacer(minLength: 0)
+
+                if recorder.hasRecording(for: channelID) {
+                    Button {
+                        recorder.startLooping(channelID: channelID)
+                    } label: {
+                        Image(systemName: "repeat")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Button(role: .destructive) {
+                        recorder.clearRecording(channelID: channelID)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                }
+
+            case .recording(let progress):
+                Button {
+                    recorder.stopRecordingEarly(channelID: channelID)
+                } label: {
+                    Image(systemName: "stop.circle.fill")
+                        .foregroundStyle(.red)
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.2))
+                        Capsule().fill(Color.red)
+                            .frame(width: max(0, geo.size.width * progress))
+                    }
+                }
+                .frame(height: 5)
+
+                Text(String(format: "%.0f%%", progress * 100))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30)
+
+            case .looping:
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 7, height: 7)
+
+                Text("Looping")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    recorder.stopLooping(channelID: channelID)
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 32)
+        .animation(.default, value: recorder.state(for: channelID))
+    }
+
     // MARK: Footer
 
     private var stripFooter: some View {
         VStack(spacing: 8) {
             HStack {
                 Text("Out").font(.caption).foregroundStyle(.secondary)
-                Spacer()
                 Picker("Output", selection: Binding(
                     get: { channel.output },
                     set: { val in
@@ -483,6 +651,8 @@ struct ChannelStripView: View {
                     }
                 }
                 .pickerStyle(.menu).font(.caption)
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
             HStack(spacing: 6) {
@@ -863,6 +1033,27 @@ private struct BypassChip: View {
     }
 }
 
+// MARK: - FX delete context menu (shared by row and block views)
+
+/// Attaches a destructive contextMenu only when there is an effect to remove.
+/// Keeping the modifier conditional avoids the empty-contextMenu crash on dismiss.
+private struct FXDeleteMenu: ViewModifier {
+    let hasEffect: Bool
+    let onRemove: () -> Void
+
+    func body(content: Content) -> some View {
+        if hasEffect {
+            content.contextMenu {
+                Button(role: .destructive, action: onRemove) {
+                    Label("Remove Effect", systemImage: "trash")
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: - FX slot block (expanded view: a glanceable summary; edits happen in the sheet)
 
 struct FXSlotBlockView: View {
@@ -970,12 +1161,11 @@ extension ChannelFXSlot {
                 .map { "\($0.0) \(db($0.1)) @\(hz($0.2))" }
             return bands.isEmpty ? ["Flat"] : bands
         case .reverb:
-            return [ReverbParams.presetNames.indices.contains(reverb.roomPreset)
-                        ? ReverbParams.presetNames[reverb.roomPreset] : "Room",
-                    "Wet \(Int(reverb.wetDryMix))%"]
+            let rName = reverb.presetName ?? "Room \(String(format: "%.0f", reverb.roomSize * 100))%"
+            return [rName, "Damp \(String(format: "%.0f", reverb.damping * 100))%", "Mix \(Int(reverb.mix))%"]
         case .delay:
-            return ["\(Int((delay.delayTime * 1000).rounded())) ms", "FB \(Int(delay.feedback))%",
-                    "Wet \(Int(delay.wetDryMix))%"]
+            let dName = delay.presetName ?? "\(Int(delay.delayTimeMs)) ms"
+            return [dName, "FB \(Int(delay.feedback))%" + (delay.pingPong ? " ↔" : ""), "Mix \(Int(delay.mix))%"]
         case .levelRider:
             if !levelRider.custom, levelRider.matchesStyle, let style = levelRider.style {
                 return [style.name, "Level \(Int(levelRider.targetLevel))", "Gate \(Int(levelRider.gateThreshold))"]
@@ -1147,8 +1337,10 @@ struct FXSlotEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var slot: ChannelFXSlot
     private let original: ChannelFXSlot
-    /// The slot's running AU (Feedback Notch ring-out, Pitch Guide live tuning and meter)
-    let liveUnit: AUAudioUnit?
+    /// The slot's running AU at sheet-open time; updated via fetchLiveUnit after type changes
+    @State private var currentLiveUnit: AUAudioUnit?
+    /// Called after the engine rebuilds following a type change to get the new AU
+    let fetchLiveUnit: () -> AUAudioUnit?
     /// Harmony can take its key and detection from it
     let channelHasPitchGuide: Bool
     /// The other channels, for Make Room and the compressor's sidechain to choose from
@@ -1157,12 +1349,15 @@ struct FXSlotEditorSheet: View {
     let ownInstrument: ToneInstrument?
     let onSave: (ChannelFXSlot) -> Void
 
-    init(slot: ChannelFXSlot, liveUnit: AUAudioUnit? = nil, channelHasPitchGuide: Bool = false,
+    init(slot: ChannelFXSlot, liveUnit: AUAudioUnit? = nil,
+         fetchLiveUnit: @escaping () -> AUAudioUnit? = { nil },
+         channelHasPitchGuide: Bool = false,
          makeRoomFor: [MakeRoomCandidate] = [], ownInstrument: ToneInstrument? = nil,
          onSave: @escaping (ChannelFXSlot) -> Void) {
         _slot = State(initialValue: slot)
         original = slot
-        self.liveUnit = liveUnit
+        _currentLiveUnit = State(initialValue: liveUnit)
+        self.fetchLiveUnit = fetchLiveUnit
         self.channelHasPitchGuide = channelHasPitchGuide
         self.makeRoomFor = makeRoomFor
         self.ownInstrument = ownInstrument
@@ -1191,9 +1386,8 @@ struct FXSlotEditorSheet: View {
         )
     }
 
-    /// Only hand the live unit to an editor of the same type it was built for
     private func live<T: AUAudioUnit>(_: T.Type) -> T? {
-        slot.type == original.type ? liveUnit as? T : nil
+        currentLiveUnit as? T
     }
 
     var body: some View {
@@ -1217,8 +1411,12 @@ struct FXSlotEditorSheet: View {
                     switch type {
                     case .gain:       GainEditor(params: $slot.gain)
                     case .eq3Band:    EQ3BandEditor(params: $slot.eq)
-                    case .reverb:     ReverbEditor(params: $slot.reverb)
-                    case .delay:      DelayEditor(params: $slot.delay)
+                    case .reverb:
+                        ReverbEditor(params: $slot.reverb,
+                                     kernel: live(ReverbAudioUnit.self)?.kernel)
+                    case .delay:
+                        DelayEditor(params: $slot.delay,
+                                    kernel: live(DelayAudioUnit.self)?.kernel)
                     case .levelRider:
                         LevelRiderEditor(params: $slot.levelRider,
                                          kernel: live(LevelRiderAudioUnit.self)?.kernel)
@@ -1249,25 +1447,41 @@ struct FXSlotEditorSheet: View {
                     }
                 }
             }
+            .onChange(of: slot.type) { _, newType in
+                guard newType != nil else { return }
+                // Apply the new type immediately so the effect is live before Done is tapped
+                onSave(slot)
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    currentLiveUnit = fetchLiveUnit()
+                }
+            }
             .navigationTitle("FX Slot")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) {
-                        // Ring-out and pitch tweaks change the running effect live; put them back
-                        (liveUnit as? FeedbackNotchAudioUnit)?.kernel.applyParams(original.feedbackNotch)
-                        (liveUnit as? PitchGuideAudioUnit)?.kernel
-                            .applyParams(original.pitchGuide.resolved(songKey: AudioRoutingEngine.shared.songKey))
-                        (liveUnit as? MicroDetuneAudioUnit)?.kernel
-                            .applyParams(original.microDetune, bpm: AudioRoutingEngine.shared.songBPM)
-                        (liveUnit as? PiezoBodyAudioUnit)?.kernel.applyParams(original.piezoBody)
-                        (liveUnit as? ToneAudioUnit)?.kernel
-                            .applyParams(instrument: original.tone.instrument, amount: original.tone.amount)
-                        if let k = (liveUnit as? OneKnobAudioUnit)?.kernel {
-                            OneKnobEditor.apply(original, to: k)
+                        if slot.type != original.type {
+                            // Type was changed mid-edit: restore original type via a full rebuild
+                            onSave(original)
+                        } else {
+                            // Same type: restore params instantly via the live kernel
+                            (currentLiveUnit as? ReverbAudioUnit)?.kernel.applyParams(original.reverb)
+                            (currentLiveUnit as? DelayAudioUnit)?.kernel.applyParams(original.delay)
+                            (currentLiveUnit as? FeedbackNotchAudioUnit)?.kernel.applyParams(original.feedbackNotch)
+                            (currentLiveUnit as? PitchGuideAudioUnit)?.kernel
+                                .applyParams(original.pitchGuide.resolved(songKey: AudioRoutingEngine.shared.songKey))
+                            (currentLiveUnit as? MicroDetuneAudioUnit)?.kernel
+                                .applyParams(original.microDetune, bpm: AudioRoutingEngine.shared.songBPM)
+                            (currentLiveUnit as? PiezoBodyAudioUnit)?.kernel.applyParams(original.piezoBody)
+                            (currentLiveUnit as? ToneAudioUnit)?.kernel
+                                .applyParams(instrument: original.tone.instrument, amount: original.tone.amount)
+                            if let k = (currentLiveUnit as? OneKnobAudioUnit)?.kernel {
+                                OneKnobEditor.apply(original, to: k)
+                            }
+                            (currentLiveUnit as? HarmonyAudioUnit)?.kernel
+                                .applyParams(original.harmony.resolved(songKey: AudioRoutingEngine.shared.songKey))
                         }
-                        (liveUnit as? HarmonyAudioUnit)?.kernel
-                            .applyParams(original.harmony.resolved(songKey: AudioRoutingEngine.shared.songKey))
                         dismiss()
                     }
                 }
@@ -1331,37 +1545,129 @@ private struct EQ3BandEditor: View {
 
 private struct ReverbEditor: View {
     @Binding var params: ReverbParams
+    let kernel: ReverbKernel?
+    @State private var showAdvanced = false
+
+    private func applyToKernel(_ p: ReverbParams) {
+        var effective = p
+        if p.preDelaySync, let bpm = AudioRoutingEngine.shared.songBPM, bpm > 0 {
+            effective.preDelayMs = min(100, p.preDelaySubdivision.milliseconds(bpm: Double(bpm)))
+        }
+        kernel?.applyParams(effective)
+    }
+
     var body: some View {
-        Section("Reverb") {
-            Picker("Room", selection: $params.roomPreset) {
-                ForEach(Array(ReverbParams.presetNames.enumerated()), id: \.offset) { i, name in
-                    Text(name).tag(i)
+        Section {
+            LabeledContent {
+                Slider(value: $params.mix, in: 0...100)
+            } label: {
+                HStack(spacing: 6) {
+                    Picker("", selection: Binding(
+                        get: { ReverbParams.presets.first { $0.params == params }?.id },
+                        set: { id in
+                            if let p = ReverbParams.presets.first(where: { $0.id == id }) { params = p.params }
+                        }
+                    )) {
+                        Text("Custom").tag(Optional<String>.none)
+                        ForEach(ReverbParams.presets) { preset in
+                            Text(preset.name).tag(Optional(preset.id))
+                        }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    Text("Mix: \(Int(params.mix))%")
                 }
             }
-            LabeledContent("Wet/Dry: \(Int(params.wetDryMix))%") {
-                Slider(value: $params.wetDryMix, in: 0.0...100.0)
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                LabeledContent("Room Size: \(String(format: "%.0f", params.roomSize * 100))%") {
+                    Slider(value: $params.roomSize, in: 0...1)
+                }
+                LabeledContent("Damping: \(String(format: "%.0f", params.damping * 100))%") {
+                    Slider(value: $params.damping, in: 0...1)
+                }
+                if params.preDelaySync {
+                    let bpm = AudioRoutingEngine.shared.songBPM
+                    let ms: Float? = bpm.map { min(100, params.preDelaySubdivision.milliseconds(bpm: Double($0))) }
+                    LabeledContent("Pre-Delay: \(ms.map { "\(Int($0)) ms" } ?? "— ms")") {
+                        Picker("", selection: $params.preDelaySubdivision) {
+                            ForEach(BPMSubdivision.allCases) { Text($0.displayName).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                } else {
+                    LabeledContent("Pre-Delay: \(Int(params.preDelayMs)) ms") {
+                        Slider(value: $params.preDelayMs, in: 0...100)
+                    }
+                }
+                Toggle("Sync Pre-Delay to Song BPM", isOn: $params.preDelaySync)
             }
-        }
+        } header: { Text("Reverb") }
+        .onChange(of: params) { _, p in applyToKernel(p) }
+        .onChange(of: AudioRoutingEngine.shared.songBPM) { _, _ in applyToKernel(params) }
     }
 }
 
 private struct DelayEditor: View {
     @Binding var params: DelayParams
-    var body: some View {
-        Section("Delay") {
-            LabeledContent("Time: \(String(format: "%.2f", params.delayTime)) s") {
-                Slider(value: $params.delayTime, in: 0.0...2.0)
-            }
-            LabeledContent("Feedback: \(Int(params.feedback))%") {
-                Slider(value: $params.feedback, in: -100.0...100.0)
-            }
-            LabeledContent("LP Cutoff: \(Int(params.lowPassCutoff)) Hz") {
-                Slider(value: $params.lowPassCutoff, in: 10.0...22_050.0)
-            }
-            LabeledContent("Wet/Dry: \(Int(params.wetDryMix))%") {
-                Slider(value: $params.wetDryMix, in: 0.0...100.0)
-            }
+    let kernel: DelayKernel?
+    @State private var showAdvanced = false
+
+    private func applyToKernel(_ p: DelayParams) {
+        var effective = p
+        if p.bpmSync, let bpm = AudioRoutingEngine.shared.songBPM, bpm > 0 {
+            effective.delayTimeMs = max(1, min(2000, p.bpmSubdivision.milliseconds(bpm: Double(bpm))))
         }
+        kernel?.applyParams(effective)
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent {
+                Slider(value: $params.mix, in: 0...100)
+            } label: {
+                HStack(spacing: 6) {
+                    Picker("", selection: Binding(
+                        get: { DelayParams.presets.first { $0.params == params }?.id },
+                        set: { id in
+                            if let p = DelayParams.presets.first(where: { $0.id == id }) { params = p.params }
+                        }
+                    )) {
+                        Text("Custom").tag(Optional<String>.none)
+                        ForEach(DelayParams.presets) { preset in
+                            Text(preset.name).tag(Optional(preset.id))
+                        }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    Text("Mix: \(Int(params.mix))%")
+                }
+            }
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                if params.bpmSync {
+                    let bpm = AudioRoutingEngine.shared.songBPM
+                    let ms: Float? = bpm.map { max(1, min(2000, params.bpmSubdivision.milliseconds(bpm: Double($0)))) }
+                    LabeledContent("Time: \(ms.map { "\(Int($0)) ms" } ?? "— ms")") {
+                        Picker("", selection: $params.bpmSubdivision) {
+                            ForEach(BPMSubdivision.allCases) { Text($0.displayName).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                } else {
+                    LabeledContent("Time: \(Int(params.delayTimeMs)) ms") {
+                        Slider(value: $params.delayTimeMs, in: 1...2000)
+                    }
+                }
+                Toggle("Sync to Song BPM", isOn: $params.bpmSync)
+                LabeledContent("Feedback: \(Int(params.feedback))%") {
+                    Slider(value: $params.feedback, in: 0...95)
+                }
+                LabeledContent("High Damp: \(Int(params.highDamp))%") {
+                    Slider(value: $params.highDamp, in: 0...100)
+                }
+                Toggle("Ping-Pong", isOn: $params.pingPong)
+                Toggle("Duck on Vocals", isOn: $params.ducking)
+            }
+        } header: { Text("Delay") }
+        .onChange(of: params) { _, p in applyToKernel(p) }
+        .onChange(of: AudioRoutingEngine.shared.songBPM) { _, _ in applyToKernel(params) }
     }
 }
 
@@ -2190,6 +2496,7 @@ private struct ToneEditor: View {
 private struct OneKnobEditor: View {
     @Binding var slot: ChannelFXSlot
     let kernel: OneKnobKernel?
+    @State private var showAdvanced = false
 
     @MainActor static func apply(_ slot: ChannelFXSlot, to kernel: OneKnobKernel) {
         switch slot.type {
@@ -2218,10 +2525,12 @@ private struct OneKnobEditor: View {
             LabeledContent("Drive: \(Int(slot.warmth.drive))%") {
                 Slider(value: $slot.warmth.drive, in: 0.0...100.0, step: 1)
             }
-            Picker("Character", selection: $slot.warmth.character) {
-                ForEach(WarmthParams.Character.allCases) { Text($0.displayName).tag($0) }
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                Picker("Character", selection: $slot.warmth.character) {
+                    ForEach(WarmthParams.Character.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
         } header: {
             Text("Warmth")
         } footer: {
@@ -2234,8 +2543,11 @@ private struct OneKnobEditor: View {
             LabeledContent("Amount: \(Int(slot.air.amount))%") {
                 Slider(value: $slot.air.amount, in: 0.0...100.0, step: 1)
             }
-            Picker("Focus", selection: $slot.air.focus) {
-                ForEach(AirParams.Focus.allCases) { Text($0.displayName).tag($0) }
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                Picker("Focus", selection: $slot.air.focus) {
+                    ForEach(AirParams.Focus.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
             }
         } header: {
             Text("Air")
@@ -2270,20 +2582,6 @@ private struct OneKnobEditor: View {
             LabeledContent("Sensitivity: \(Int(slot.smartGate.sensitivity))%") {
                 Slider(value: $slot.smartGate.sensitivity, in: 0.0...100.0, step: 1)
             }
-            LabeledContent("Depth: \(Int(slot.smartGate.depth)) dB") {
-                Slider(value: $slot.smartGate.depth, in: 0.0...80.0, step: 1)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Picker("Opens For", selection: $slot.smartGate.bleedDuck) {
-                    Text("Any Sound").tag(false)
-                    Text("Singing").tag(true)
-                }
-                .pickerStyle(.segmented)
-                Text(slot.smartGate.bleedDuck
-                     ? "Stays shut for drums, cymbals and other loud bleed until someone sings. For vocal mics."
-                     : "Opens for anything loud enough. For instruments, or a vocal mic in a quiet room.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if let kernel {
                 TimelineView(.animation(minimumInterval: 0.05)) { _ in
                     let open = kernel.gateOpenFlag.load(ordering: .relaxed)
@@ -2302,6 +2600,22 @@ private struct OneKnobEditor: View {
                             Text(singing ? "Yes" : "—").foregroundStyle(singing ? Color.green : Color.secondary)
                         }
                     }
+                }
+            }
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                LabeledContent("Depth: \(Int(slot.smartGate.depth)) dB") {
+                    Slider(value: $slot.smartGate.depth, in: 0.0...80.0, step: 1)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Opens For", selection: $slot.smartGate.bleedDuck) {
+                        Text("Any Sound").tag(false)
+                        Text("Singing").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(slot.smartGate.bleedDuck
+                         ? "Stays shut for drums, cymbals and other loud bleed until someone sings. For vocal mics."
+                         : "Opens for anything loud enough. For instruments, or a vocal mic in a quiet room.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         } header: {
@@ -2663,14 +2977,27 @@ private struct PitchMeter: View {
     }
 }
 
-// MARK: - Metronome strip (special non-removable channel)
+// MARK: - Combined aux strip (Metronome + Apple Music, one card)
 
-struct MetronomeStripView: View {
+struct CombinedAuxStripView: View {
     private let metronome = Metronome.shared
     private let prefs = UserPreferences.shared
     private let store = AudioRoutingStore.shared
+    private let music = AppleMusicReference.shared
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            metronomeSection
+            Divider()
+            appleMusicSection
+        }
+        .frame(width: 185)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var metronomeSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image(systemName: "metronome").font(.caption).foregroundStyle(Color.accentColor)
@@ -2681,12 +3008,6 @@ struct MetronomeStripView: View {
                     .frame(width: 8, height: 8)
             }
             .padding(10)
-
-            Divider()
-
-            Text("Click channel — no FX in this version.")
-                .font(.caption).foregroundStyle(.tertiary)
-                .padding(10)
 
             Divider()
 
@@ -2718,9 +3039,40 @@ struct MetronomeStripView: View {
             }
             .padding(10)
         }
-        .frame(width: 185)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var appleMusicSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Image(systemName: "music.note").font(.caption).foregroundStyle(Color.accentColor)
+                Text("Apple Music").font(.headline)
+                Spacer()
+                Circle()
+                    .fill(music.isPlaying ? Color.green : Color.secondary.opacity(0.3))
+                    .frame(width: 8, height: 8)
+            }
+            .padding(10)
+
+            Divider()
+
+            HStack {
+                Text("Out").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Picker("Output", selection: Binding(
+                    get: { prefs.appleMusicOutput },
+                    set: { prefs.appleMusicOutput = $0 }
+                )) {
+                    Section("Stereo") {
+                        ForEach(store.outputRoutes.filter(\.stereo), id: \.self) { Text($0.label).tag($0) }
+                    }
+                    Section("Mono") {
+                        ForEach(store.outputRoutes.filter { !$0.stereo }, id: \.self) { Text($0.label).tag($0) }
+                    }
+                }
+                .pickerStyle(.menu).font(.caption)
+            }
+            .padding(10)
+        }
     }
 }
 
@@ -2793,6 +3145,88 @@ struct AddChannelSheet: View {
                         dismiss()
                     }
                     .disabled(store.availableInputs.isEmpty)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Duplicate channel sheet
+
+private struct DuplicateChannelSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let original: AudioChannel
+    @State private var name: String
+    @State private var selectedMonoIndex: Int
+    @State private var stereoLink = false
+
+    private let store = AudioRoutingStore.shared
+    private let engine = AudioRoutingEngine.shared
+
+    init(channel: AudioChannel) {
+        original = channel
+        _name = State(initialValue: AudioRoutingStore.shared.uniqueName(channel.name, excluding: nil))
+        _selectedMonoIndex = State(initialValue: channel.inputIndex)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Channel Name", text: $name)
+                } header: {
+                    Text("Channel Name")
+                } footer: {
+                    let unique = store.uniqueName(name, excluding: nil)
+                    if unique != name.trimmingCharacters(in: .whitespaces) {
+                        Text("That name is taken — it will be added as \"\(unique)\".")
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                Section("Hardware Input") {
+                    if store.availableInputs.isEmpty {
+                        Text("No inputs detected. Connect an interface and try again.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("Input", selection: $selectedMonoIndex) {
+                            ForEach(store.availableInputs) { port in
+                                Text(port.displayName).tag(port.monoIndex)
+                            }
+                        }
+                        .pickerStyle(.inline).labelsHidden()
+                    }
+                }
+
+                if store.availableInputs.contains(where: { $0.monoIndex == selectedMonoIndex + 1 }) {
+                    let nextName = store.availableInputs
+                        .first { $0.monoIndex == selectedMonoIndex + 1 }?.displayName ?? "next input"
+                    Section {
+                        Toggle("Link with \(nextName) as stereo pair", isOn: $stereoLink)
+                    } footer: {
+                        Text("Routes both inputs through the same FX chain.")
+                    }
+                }
+            }
+            .navigationTitle("Duplicate Channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .task { store.enableInputEnumeration() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Duplicate") {
+                        let finalName = store.uniqueName(name, excluding: nil)
+                        var ch = original
+                        ch.id = UUID()
+                        ch.name = finalName
+                        ch.inputIndex = selectedMonoIndex
+                        ch.isStereoLinked = stereoLink
+                        store.add(ch)
+                        engine.syncChannel(ch.id)
+                        dismiss()
+                    }
                 }
             }
         }

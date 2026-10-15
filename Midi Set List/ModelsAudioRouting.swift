@@ -17,10 +17,9 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
     case gain, eq3Band, reverb, delay, levelRider, optoComp, fetComp, feedbackNotch, pitchGuide, microDetune, harmony,
          piezoBody, tone, warmth, air, punch, smartGate, makeRoom
 
-    // reverb and delay kept in enum for JSON backward-compat but are no longer available;
-    // the load() migration clears any saved slots of these types.
     static var allCases: [BuiltInFXType] {
-        [.tone, .gain, .eq3Band, .makeRoom, .smartGate, .levelRider, .optoComp, .fetComp, .punch, .warmth, .air,
+        [.tone, .gain, .eq3Band, .reverb, .delay, .makeRoom, .smartGate, .levelRider,
+         .optoComp, .fetComp, .punch, .warmth, .air,
          .feedbackNotch, .pitchGuide, .harmony, .microDetune, .piezoBody]
     }
 
@@ -73,6 +72,37 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - BPM subdivision (shared by Delay and Reverb pre-delay sync)
+
+enum BPMSubdivision: String, Codable, CaseIterable, Identifiable {
+    case half, quarter, dottedEighth, eighth, sixteenth, thirtysecond
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .half:         return "1/2"
+        case .quarter:      return "1/4"
+        case .dottedEighth: return "3/16"
+        case .eighth:       return "1/8"
+        case .sixteenth:    return "1/16"
+        case .thirtysecond: return "1/32"
+        }
+    }
+
+    func milliseconds(bpm: Double) -> Float {
+        let beat = 60_000.0 / bpm
+        switch self {
+        case .half:         return Float(beat * 2.0)
+        case .quarter:      return Float(beat)
+        case .dottedEighth: return Float(beat * 0.75)
+        case .eighth:       return Float(beat * 0.5)
+        case .sixteenth:    return Float(beat * 0.25)
+        case .thirtysecond: return Float(beat * 0.125)
+        }
+    }
+}
+
 // MARK: - FX parameters (one struct per type)
 
 struct GainParams: Codable, Equatable {
@@ -91,16 +121,95 @@ struct EQ3BandParams: Codable, Equatable {
 }
 
 struct ReverbParams: Codable, Equatable {
-    /// AVAudioUnitReverbPreset rawValue. 0=smallRoom … 12=largeHall2
-    var roomPreset: Int = 1
-    var wetDryMix: Float = 30      // %, 0 – 100
+    var roomSize: Float = 0.5       // 0 – 1: room decay (0 = tight, 1 = very long)
+    var damping: Float = 0.5        // 0 – 1: HF absorption (0 = bright, 1 = dark)
+    var preDelayMs: Float = 10      // ms, 0 – 100 (manual value; ignored when preDelaySync is on)
+    var mix: Float = 25             // %, 0 – 100
+    var preDelaySync: Bool = false
+    var preDelaySubdivision: BPMSubdivision = .sixteenth
 }
 
 struct DelayParams: Codable, Equatable {
-    var delayTime: Double = 0.25      // seconds, 0 – 2
-    var feedback: Float = 50          // %, -100 – 100
-    var lowPassCutoff: Float = 15_000 // Hz
-    var wetDryMix: Float = 30         // %, 0 – 100
+    var delayTimeMs: Float = 250    // ms, 1 – 2000 (manual value; ignored when bpmSync is on)
+    var feedback: Float = 35        // %, 0 – 95
+    var highDamp: Float = 30        // %, 0 – 100 (HF rolloff in feedback path)
+    var mix: Float = 30             // %, 0 – 100
+    var pingPong: Bool = false
+    var bpmSync: Bool = false
+    var bpmSubdivision: BPMSubdivision = .quarter
+    var ducking: Bool = false   // attenuate wet signal while input is present; tails open up in gaps
+}
+
+// MARK: - Reverb / Delay Codable migration (decodeIfPresent for new fields)
+
+extension ReverbParams {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        roomSize            = try c.decodeIfPresent(Float.self,           forKey: .roomSize)            ?? 0.5
+        damping             = try c.decodeIfPresent(Float.self,           forKey: .damping)             ?? 0.5
+        preDelayMs          = try c.decodeIfPresent(Float.self,           forKey: .preDelayMs)          ?? 10
+        mix                 = try c.decodeIfPresent(Float.self,           forKey: .mix)                 ?? 25
+        preDelaySync        = try c.decodeIfPresent(Bool.self,            forKey: .preDelaySync)        ?? false
+        preDelaySubdivision = try c.decodeIfPresent(BPMSubdivision.self,  forKey: .preDelaySubdivision) ?? .sixteenth
+    }
+}
+
+extension DelayParams {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        delayTimeMs    = try c.decodeIfPresent(Float.self,           forKey: .delayTimeMs)    ?? 250
+        feedback       = try c.decodeIfPresent(Float.self,           forKey: .feedback)       ?? 35
+        highDamp       = try c.decodeIfPresent(Float.self,           forKey: .highDamp)       ?? 30
+        mix            = try c.decodeIfPresent(Float.self,           forKey: .mix)            ?? 30
+        pingPong       = try c.decodeIfPresent(Bool.self,            forKey: .pingPong)       ?? false
+        bpmSync        = try c.decodeIfPresent(Bool.self,            forKey: .bpmSync)        ?? false
+        bpmSubdivision = try c.decodeIfPresent(BPMSubdivision.self,  forKey: .bpmSubdivision) ?? .quarter
+        ducking        = try c.decodeIfPresent(Bool.self,            forKey: .ducking)        ?? false
+    }
+}
+
+// MARK: - Reverb / Delay presets
+
+extension ReverbParams {
+    struct Preset: Identifiable {
+        let id: String
+        let name: String
+        let params: ReverbParams
+    }
+
+    static let presets: [Preset] = [
+        Preset(id: "ambience",  name: "Ambience",    params: .init(roomSize: 0.20, damping: 0.60, preDelayMs:  3, mix: 15)),
+        Preset(id: "smallRoom", name: "Small Room",  params: .init(roomSize: 0.28, damping: 0.45, preDelayMs:  5, mix: 20)),
+        Preset(id: "medRoom",   name: "Medium Room", params: .init(roomSize: 0.48, damping: 0.50, preDelayMs: 10, mix: 25)),
+        Preset(id: "largeRoom", name: "Large Room",  params: .init(roomSize: 0.65, damping: 0.45, preDelayMs: 15, mix: 28)),
+        Preset(id: "chamber",   name: "Chamber",     params: .init(roomSize: 0.70, damping: 0.55, preDelayMs: 18, mix: 28)),
+        Preset(id: "hall",      name: "Hall",        params: .init(roomSize: 0.82, damping: 0.30, preDelayMs: 25, mix: 30)),
+        Preset(id: "cathedral", name: "Cathedral",   params: .init(roomSize: 0.95, damping: 0.20, preDelayMs: 40, mix: 35)),
+        Preset(id: "plate",     name: "Plate",       params: .init(roomSize: 0.60, damping: 0.70, preDelayMs:  0, mix: 25)),
+        Preset(id: "spring",    name: "Spring",      params: .init(roomSize: 0.50, damping: 0.80, preDelayMs:  0, mix: 30)),
+    ]
+
+    /// The matching preset name, or nil when params have been customised
+    var presetName: String? { ReverbParams.presets.first { $0.params == self }?.name }
+}
+
+extension DelayParams {
+    struct Preset: Identifiable {
+        let id: String
+        let name: String
+        let params: DelayParams
+    }
+
+    static let presets: [Preset] = [
+        Preset(id: "slap",      name: "Slap",       params: .init(delayTimeMs:  80, feedback:  0, highDamp: 20, mix: 25)),
+        Preset(id: "echo",      name: "Echo",        params: .init(delayTimeMs: 375, feedback: 35, highDamp: 30, mix: 30)),
+        Preset(id: "tapeEcho",  name: "Tape Echo",   params: .init(delayTimeMs: 300, feedback: 50, highDamp: 70, mix: 28)),
+        Preset(id: "pingPong",  name: "Ping-Pong",   params: .init(delayTimeMs: 250, feedback: 45, highDamp: 25, mix: 30, pingPong: true)),
+        Preset(id: "longDecay", name: "Long Decay",  params: .init(delayTimeMs: 500, feedback: 65, highDamp: 50, mix: 25)),
+    ]
+
+    /// The matching preset name, or nil when params have been customised
+    var presetName: String? { DelayParams.presets.first { $0.params == self }?.name }
 }
 
 // MARK: - Level Rider parameters
@@ -1631,16 +1740,3 @@ extension AudioChannel {
 
 // MARK: - Reverb preset names (matches AVAudioUnitReverbPreset rawValues 0-12)
 
-extension ReverbParams {
-    static let presetNames = [
-        "Small Room", "Medium Room", "Large Room",
-        "Medium Hall", "Large Hall", "Plate",
-        "Medium Chamber", "Large Chamber", "Cathedral",
-        "Large Room 2", "Medium Hall 2", "Medium Hall 3", "Large Hall 2"
-    ]
-
-    var presetName: String {
-        ReverbParams.presetNames.indices.contains(roomPreset)
-            ? ReverbParams.presetNames[roomPreset] : "Unknown"
-    }
-}
