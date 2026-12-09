@@ -131,6 +131,12 @@ final class AudioRoutingEngine {
                                     (OneKnobAudioUnit.gateDescription, "Smart Gate")] {
             AUAudioUnit.registerSubclass(OneKnobAudioUnit.self, as: description, name: name, version: 1)
         }
+        for (description, name) in [(GuitarDriveAudioUnit.screamerDescription,    "The Screamer"),
+                                    (GuitarDriveAudioUnit.bossDistOneDescription, "The Boss Dist-One"),
+                                    (GuitarDriveAudioUnit.verminDescription,      "The Vermin"),
+                                    (GuitarDriveAudioUnit.horsemanDescription,    "The Horseman")] {
+            AUAudioUnit.registerSubclass(GuitarDriveAudioUnit.self, as: description, name: name, version: 1)
+        }
         AUAudioUnit.registerSubclass(
             ToneAudioUnit.self,
             as: ToneAudioUnit.componentDescription,
@@ -159,6 +165,12 @@ final class AudioRoutingEngine {
             MakeRoomAudioUnit.self,
             as: MakeRoomAudioUnit.componentDescription,
             name: "Make Room",
+            version: 1
+        )
+        AUAudioUnit.registerSubclass(
+            AmpModelAudioUnit.self,
+            as: AmpModelAudioUnit.componentDescription,
+            name: "Amp + Cabinet",
             version: 1
         )
 
@@ -503,6 +515,20 @@ final class AudioRoutingEngine {
             let effect = AVAudioUnitEffect(audioComponentDescription: description)
             applyOneKnob(slot, to: (effect.auAudioUnit as? OneKnobAudioUnit)?.kernel)
             return effect
+        case .screamer, .bossDistOne, .vermin, .horseman:
+            let description: AudioComponentDescription = switch type {
+            case .bossDistOne: GuitarDriveAudioUnit.bossDistOneDescription
+            case .vermin:      GuitarDriveAudioUnit.verminDescription
+            case .horseman:    GuitarDriveAudioUnit.horsemanDescription
+            default:           GuitarDriveAudioUnit.screamerDescription
+            }
+            let effect = AVAudioUnitEffect(audioComponentDescription: description)
+            applyGuitarDrive(slot, to: (effect.auAudioUnit as? GuitarDriveAudioUnit)?.kernel)
+            return effect
+        case .ampModel:
+            let effect = AVAudioUnitEffect(audioComponentDescription: AmpModelAudioUnit.componentDescription)
+            (effect.auAudioUnit as? AmpModelAudioUnit)?.kernel.applyParams(slot.ampModel)
+            return effect
         }
     }
 
@@ -765,6 +791,11 @@ final class AudioRoutingEngine {
                 .kernel.applyParams(instrument: slot.tone.instrument, amount: slot.tone.amount)
         case .warmth, .air, .punch, .smartGate:
             applyOneKnob(slot, to: ((node as? AVAudioUnitEffect)?.auAudioUnit as? OneKnobAudioUnit)?.kernel)
+        case .screamer, .bossDistOne, .vermin, .horseman:
+            applyGuitarDrive(slot, to: ((node as? AVAudioUnitEffect)?.auAudioUnit as? GuitarDriveAudioUnit)?.kernel)
+        case .ampModel:
+            ((node as? AVAudioUnitEffect)?.auAudioUnit as? AmpModelAudioUnit)?
+                .kernel.applyParams(slot.ampModel)
         case .makeRoom:
             break   // needs the other channels: linkMakeRoom
         case nil:
@@ -782,6 +813,17 @@ final class AudioRoutingEngine {
         case .punch:     kernel.applyParams(slot.punch)
         case .smartGate: kernel.applyParams(slot.smartGate)
         default:         break
+        }
+    }
+
+    private func applyGuitarDrive(_ slot: ChannelFXSlot, to kernel: GuitarDriveKernel?) {
+        guard let kernel else { return }
+        switch slot.type {
+        case .screamer:    kernel.applyParams(slot.screamer)
+        case .bossDistOne: kernel.applyParams(slot.bossDistOne)
+        case .vermin:      kernel.applyParams(slot.vermin)
+        case .horseman:    kernel.applyParams(slot.horseman)
+        default:           break
         }
     }
 

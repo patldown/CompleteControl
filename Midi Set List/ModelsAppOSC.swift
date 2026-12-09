@@ -135,6 +135,11 @@ extension BuiltInFXType {
         case .punch:         "punch"
         case .smartGate:     "gate"
         case .makeRoom:      "room"
+        case .screamer:      "screamer"
+        case .bossDistOne:   "boss"
+        case .vermin:        "vermin"
+        case .horseman:      "horseman"
+        case .ampModel:      "amp"
         }
     }
 
@@ -383,6 +388,68 @@ extension BuiltInFXType {
                 get: { Double($0.microDetune.modDepth) }, set: { $0.microDetune.modDepth = Float($1) }),
             num("modRate", "Mod Rate", 0.1...10, "Hz", "Speed of the chorus.",
                 get: { Double($0.microDetune.modRate) }, set: { $0.microDetune.modRate = Float($1) }),
+        ]
+        case .screamer: [
+            num("drive", "Drive", 0...100, "%", "Tube saturation. 0 = clean, 100 = fully driven.",
+                get: { Double($0.screamer.drive) }, set: { $0.screamer.drive = Float($1) }),
+            num("tone", "Tone", 0...100, "%", "0 = warm (700 Hz), 100 = bright (7 kHz).",
+                get: { Double($0.screamer.tone) }, set: { $0.screamer.tone = Float($1) }),
+            num("level", "Level", 0...100, "%", "Output volume.",
+                get: { Double($0.screamer.level) }, set: { $0.screamer.level = Float($1) }),
+            toggle("autoGain", "Auto Gain Match", "Match output RMS to input so bypass level is unchanged.",
+                   get: { $0.screamer.autoGain }, set: { $0.screamer.autoGain = $1 }),
+        ]
+        case .bossDistOne: [
+            num("dist", "Dist", 0...100, "%", "Distortion amount. High values give the characteristic crunch.",
+                get: { Double($0.bossDistOne.dist) }, set: { $0.bossDistOne.dist = Float($1) }),
+            num("tone", "Tone", 0...100, "%", "0 = warm (800 Hz), 100 = bright (8 kHz).",
+                get: { Double($0.bossDistOne.tone) }, set: { $0.bossDistOne.tone = Float($1) }),
+            num("level", "Level", 0...100, "%", "Output volume.",
+                get: { Double($0.bossDistOne.level) }, set: { $0.bossDistOne.level = Float($1) }),
+            toggle("autoGain", "Auto Gain Match", "Match output RMS to input so bypass level is unchanged.",
+                   get: { $0.bossDistOne.autoGain }, set: { $0.bossDistOne.autoGain = $1 }),
+        ]
+        case .vermin: [
+            num("distortion", "Distortion", 0...100, "%", "Gain into hard clip. Very high values are very compressed.",
+                get: { Double($0.vermin.distortion) }, set: { $0.vermin.distortion = Float($1) }),
+            num("filter", "Filter", 0...100, "%", "0 = bright (5 kHz), 100 = dark (100 Hz) — inverted like the real pedal.",
+                get: { Double($0.vermin.filter) }, set: { $0.vermin.filter = Float($1) }),
+            num("volume", "Volume", 0...100, "%", "Output volume.",
+                get: { Double($0.vermin.volume) }, set: { $0.vermin.volume = Float($1) }),
+            toggle("autoGain", "Auto Gain Match", "Match output RMS to input so bypass level is unchanged.",
+                   get: { $0.vermin.autoGain }, set: { $0.vermin.autoGain = $1 }),
+        ]
+        case .horseman: [
+            num("gain", "Gain", 0...100, "%", "0 = clean boost with treble sparkle, 100 = blends in soft clipping.",
+                get: { Double($0.horseman.gain) }, set: { $0.horseman.gain = Float($1) }),
+            num("treble", "Treble", 0...100, "%", "Adds sparkle above 3 kHz. 0 = flat.",
+                get: { Double($0.horseman.treble) }, set: { $0.horseman.treble = Float($1) }),
+            num("output", "Output", 0...100, "%", "Output volume.",
+                get: { Double($0.horseman.output) }, set: { $0.horseman.output = Float($1) }),
+            toggle("autoGain", "Auto Gain Match", "Match output RMS to input so bypass level is unchanged.",
+                   get: { $0.horseman.autoGain }, set: { $0.horseman.autoGain = $1 }),
+        ]
+        case .ampModel: [
+            choice("amp", "Amp", AmpType.allCases.map(\.shortName), "Amplifier character.",
+                   get: { AmpType.allCases.firstIndex(of: $0.ampModel.amp) ?? 0 },
+                   set: { $0.ampModel.amp = AmpType.allCases[$1] }),
+            choice("cab", "Cabinet", CabinetType.allCases.map(\.shortName), "Cabinet emulation.",
+                   get: { CabinetType.allCases.firstIndex(of: $0.ampModel.cabinet) ?? 0 },
+                   set: { $0.ampModel.cabinet = CabinetType.allCases[$1] }),
+            num("gain", "Gain", 0...100, "%", "Preamp drive.",
+                get: { Double($0.ampModel.gain) }, set: { $0.ampModel.gain = Float($1) }),
+            num("bass", "Bass", 0...100, "%", "Bass tone stack.",
+                get: { Double($0.ampModel.bass) }, set: { $0.ampModel.bass = Float($1) }),
+            num("mid", "Mid", 0...100, "%", "Mid tone stack.",
+                get: { Double($0.ampModel.mid) }, set: { $0.ampModel.mid = Float($1) }),
+            num("treble", "Treble", 0...100, "%", "Treble tone stack.",
+                get: { Double($0.ampModel.treble) }, set: { $0.ampModel.treble = Float($1) }),
+            num("presence", "Presence", 0...100, "%", "High-frequency presence shelf.",
+                get: { Double($0.ampModel.presence) }, set: { $0.ampModel.presence = Float($1) }),
+            num("volume", "Volume", 0...100, "%", "Output level.",
+                get: { Double($0.ampModel.volume) }, set: { $0.ampModel.volume = Float($1) }),
+            toggle("autoGain", "Auto Gain Match", "Match output RMS to input so bypass level is unchanged.",
+                   get: { $0.ampModel.autoGain }, set: { $0.ampModel.autoGain = $1 }),
         ]
         }
     }

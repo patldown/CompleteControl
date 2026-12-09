@@ -1138,6 +1138,11 @@ extension BuiltInFXType {
         case .punch:         "Punch"
         case .smartGate:     "Gate"
         case .makeRoom:      "Room"
+        case .screamer:      "Screamer"
+        case .bossDistOne:   "Dist-One"
+        case .vermin:        "Vermin"
+        case .horseman:      "Horseman"
+        case .ampModel:      "Amp"
         }
     }
 }
@@ -1268,6 +1273,24 @@ extension ChannelFXSlot {
             return ["+\(Int(d.pitchA)) / \(Int(d.pitchB))¢",
                     delays,
                     d.feedback > 0 ? "Mix \(Int(d.mix))% FB \(Int(d.feedback))" : "Mix \(Int(d.mix))%"]
+        case .screamer:
+            return screamer.drive == 0 ? ["Off"] :
+                ["Drive \(Int(screamer.drive))%", "Tone \(Int(screamer.tone))%",
+                 screamer.autoGain ? "Auto Gain" : "Level \(Int(screamer.level))%"]
+        case .bossDistOne:
+            return bossDistOne.dist == 0 ? ["Off"] :
+                ["Dist \(Int(bossDistOne.dist))%", "Tone \(Int(bossDistOne.tone))%",
+                 bossDistOne.autoGain ? "Auto Gain" : "Level \(Int(bossDistOne.level))%"]
+        case .vermin:
+            return vermin.distortion == 0 ? ["Off"] :
+                ["Dist \(Int(vermin.distortion))%", "Filter \(Int(vermin.filter))%",
+                 vermin.autoGain ? "Auto Gain" : "Vol \(Int(vermin.volume))%"]
+        case .horseman:
+            return ["Gain \(Int(horseman.gain))%", "Treble \(Int(horseman.treble))%",
+                    horseman.autoGain ? "Auto Gain" : "Out \(Int(horseman.output))%"]
+        case .ampModel:
+            return [ampModel.amp.shortName, ampModel.cabinet.shortName,
+                    "Gain \(Int(ampModel.gain))%"]
         }
     }
 }
@@ -1450,6 +1473,10 @@ struct FXSlotEditorSheet: View {
                         ToneEditor(params: $slot.tone, kernel: live(ToneAudioUnit.self)?.kernel)
                     case .warmth, .air, .punch, .smartGate:
                         OneKnobEditor(slot: $slot, kernel: live(OneKnobAudioUnit.self)?.kernel)
+                    case .screamer, .bossDistOne, .vermin, .horseman:
+                        GuitarDriveEditor(slot: $slot, kernel: live(GuitarDriveAudioUnit.self)?.kernel)
+                    case .ampModel:
+                        AmpModelEditor(params: $slot.ampModel, kernel: live(AmpModelAudioUnit.self)?.kernel)
                     case .makeRoom:
                         MakeRoomEditor(params: $slot.makeRoom, candidates: makeRoomFor,
                                        ownInstrument: ownInstrument,
@@ -2638,6 +2665,153 @@ private struct OneKnobEditor: View {
     private static func punchLabel(_ amount: Float) -> String {
         let a = Int(amount)
         return a == 0 ? "Off" : a > 0 ? "More Attack: \(a)" : "More Sustain: \(-a)"
+    }
+}
+
+// MARK: - Guitar Drive Editor
+
+private struct GuitarDriveEditor: View {
+    @Binding var slot: ChannelFXSlot
+    let kernel: GuitarDriveKernel?
+
+    @MainActor static func apply(_ slot: ChannelFXSlot, to kernel: GuitarDriveKernel) {
+        switch slot.type {
+        case .screamer:    kernel.applyParams(slot.screamer)
+        case .bossDistOne: kernel.applyParams(slot.bossDistOne)
+        case .vermin:      kernel.applyParams(slot.vermin)
+        case .horseman:    kernel.applyParams(slot.horseman)
+        default:           break
+        }
+    }
+
+    var body: some View {
+        Group {
+            switch slot.type {
+            case .screamer:    screamer
+            case .bossDistOne: bossDistOne
+            case .vermin:      vermin
+            default:           horseman
+            }
+        }
+        .onChange(of: slot) { if let kernel { Self.apply(slot, to: kernel) } }
+    }
+
+    private var screamer: some View {
+        Section {
+            LabeledContent("Drive: \(Int(slot.screamer.drive))%") {
+                Slider(value: $slot.screamer.drive, in: 0...100, step: 1)
+            }
+            LabeledContent("Tone: \(Int(slot.screamer.tone))%") {
+                Slider(value: $slot.screamer.tone, in: 0...100, step: 1)
+            }
+            LabeledContent("Level: \(Int(slot.screamer.level))%") {
+                Slider(value: $slot.screamer.level, in: 0...100, step: 1)
+            }
+            Toggle("Auto Gain Match", isOn: $slot.screamer.autoGain)
+        } header: {
+            Text("The Screamer")
+        } footer: {
+            Text("Tube Screamer-style overdrive. Drive fattens the mid-range; Tone sweeps from warm (700 Hz) to bright (7 kHz). Auto Gain Match levels the output so bypass sounds the same volume. Zero latency.")
+        }
+    }
+
+    private var bossDistOne: some View {
+        Section {
+            LabeledContent("Dist: \(Int(slot.bossDistOne.dist))%") {
+                Slider(value: $slot.bossDistOne.dist, in: 0...100, step: 1)
+            }
+            LabeledContent("Tone: \(Int(slot.bossDistOne.tone))%") {
+                Slider(value: $slot.bossDistOne.tone, in: 0...100, step: 1)
+            }
+            LabeledContent("Level: \(Int(slot.bossDistOne.level))%") {
+                Slider(value: $slot.bossDistOne.level, in: 0...100, step: 1)
+            }
+            Toggle("Auto Gain Match", isOn: $slot.bossDistOne.autoGain)
+        } header: {
+            Text("The Boss Dist-One")
+        } footer: {
+            Text("DS-1-style hard distortion with asymmetric clipping for even-harmonic grit. Tone sweeps from warm (800 Hz) to bright (8 kHz). High Dist gives the pedal's characteristic crunch and sustain. Zero latency.")
+        }
+    }
+
+    private var vermin: some View {
+        Section {
+            LabeledContent("Distortion: \(Int(slot.vermin.distortion))%") {
+                Slider(value: $slot.vermin.distortion, in: 0...100, step: 1)
+            }
+            LabeledContent("Filter: \(Int(slot.vermin.filter))%") {
+                Slider(value: $slot.vermin.filter, in: 0...100, step: 1)
+            }
+            LabeledContent("Volume: \(Int(slot.vermin.volume))%") {
+                Slider(value: $slot.vermin.volume, in: 0...100, step: 1)
+            }
+            Toggle("Auto Gain Match", isOn: $slot.vermin.autoGain)
+        } header: {
+            Text("The Vermin")
+        } footer: {
+            Text("RAT-style high-gain distortion. The Filter works like the real pedal: 0% = bright (5 kHz cutoff), 100% = dark (100 Hz). Extreme Distortion settings push into very compressed, sustained territory. Zero latency.")
+        }
+    }
+
+    private var horseman: some View {
+        Section {
+            LabeledContent("Gain: \(Int(slot.horseman.gain))%") {
+                Slider(value: $slot.horseman.gain, in: 0...100, step: 1)
+            }
+            LabeledContent("Treble: \(Int(slot.horseman.treble))%") {
+                Slider(value: $slot.horseman.treble, in: 0...100, step: 1)
+            }
+            LabeledContent("Output: \(Int(slot.horseman.output))%") {
+                Slider(value: $slot.horseman.output, in: 0...100, step: 1)
+            }
+            Toggle("Auto Gain Match", isOn: $slot.horseman.autoGain)
+        } header: {
+            Text("The Horseman")
+        } footer: {
+            Text("Klon-style transparent overdrive. Low Gain = clean boost with treble sparkle; high Gain blends in soft clipping for warmth without losing clarity. Treble adds air above 3 kHz. Zero latency.")
+        }
+    }
+}
+
+private struct AmpModelEditor: View {
+    @Binding var params: AmpModelParams
+    let kernel: AmpModelKernel?
+
+    var body: some View {
+        Section {
+            Picker("Amp", selection: $params.amp) {
+                ForEach(AmpType.allCases) { Text($0.displayName).tag($0) }
+            }
+            Picker("Cabinet", selection: $params.cabinet) {
+                ForEach(CabinetType.allCases) { Text($0.displayName).tag($0) }
+            }
+        } header: { Text("Amp + Cabinet") }
+        Section("Tone Stack") {
+            LabeledContent("Gain: \(Int(params.gain))%") {
+                Slider(value: $params.gain, in: 0...100, step: 1)
+            }
+            LabeledContent("Bass: \(Int(params.bass))%") {
+                Slider(value: $params.bass, in: 0...100, step: 1)
+            }
+            LabeledContent("Mid: \(Int(params.mid))%") {
+                Slider(value: $params.mid, in: 0...100, step: 1)
+            }
+            LabeledContent("Treble: \(Int(params.treble))%") {
+                Slider(value: $params.treble, in: 0...100, step: 1)
+            }
+            LabeledContent("Presence: \(Int(params.presence))%") {
+                Slider(value: $params.presence, in: 0...100, step: 1)
+            }
+        }
+        Section {
+            LabeledContent("Volume: \(Int(params.volume))%") {
+                Slider(value: $params.volume, in: 0...100, step: 1)
+            }
+            Toggle("Auto Gain Match", isOn: $params.autoGain)
+        } footer: {
+            Text("Biquad-based amp and cabinet emulation. Gain drives the preamp; Bass/Mid/Treble shape the tone stack; Presence adds upper-frequency bite. Auto Gain Match levels the output so bypass sounds the same volume. Zero latency.")
+        }
+        .onChange(of: params) { _, p in kernel?.applyParams(p) }
     }
 }
 

@@ -15,12 +15,15 @@ import Foundation
 
 enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
     case gain, eq3Band, reverb, delay, levelRider, optoComp, fetComp, feedbackNotch, pitchGuide, microDetune, harmony,
-         piezoBody, tone, warmth, air, punch, smartGate, makeRoom
+         piezoBody, tone, warmth, air, punch, smartGate, makeRoom,
+         screamer, bossDistOne, vermin, horseman,
+         ampModel
 
     static var allCases: [BuiltInFXType] {
         [.tone, .gain, .eq3Band, .reverb, .delay, .makeRoom, .smartGate, .levelRider,
          .optoComp, .fetComp, .punch, .warmth, .air,
-         .feedbackNotch, .pitchGuide, .harmony, .microDetune, .piezoBody]
+         .feedbackNotch, .pitchGuide, .harmony, .microDetune, .piezoBody,
+         .screamer, .bossDistOne, .vermin, .horseman, .ampModel]
     }
 
     var id: String { rawValue }
@@ -45,6 +48,11 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
         case .punch:      "Punch (transient shaper)"
         case .smartGate:  "Smart Gate"
         case .makeRoom:   "Make Room (unmask)"
+        case .screamer:    "The Screamer (Overdrive)"
+        case .bossDistOne: "The Boss Dist-One (Distortion)"
+        case .vermin:      "The Vermin (Distortion)"
+        case .horseman:    "The Horseman (Overdrive)"
+        case .ampModel:    "Amp + Cabinet"
         }
     }
 
@@ -68,6 +76,11 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
         case .punch:      "burst"
         case .smartGate:  "door.left.hand.closed"
         case .makeRoom:   "rectangle.split.2x1"
+        case .screamer:    "dial.max"
+        case .bossDistOne: "bolt.slash"
+        case .vermin:      "ant"
+        case .horseman:    "sparkles"
+        case .ampModel:    "hifispeaker"
         }
     }
 }
@@ -576,6 +589,148 @@ struct MakeRoomParams: Codable, Equatable {
         case .snare:          return [0.0, 0.6, 0.5, 0.2, 0.3, 0.6, 0.4]
         case .drumKit:        return [0.8, 0.5, 0.3, 0.2, 0.3, 0.5, 0.5]
         }
+    }
+}
+
+// MARK: - Amp model parameters
+
+enum AmpType: String, Codable, CaseIterable, Identifiable {
+    case fenderClean, marshallCrunch, ampegBass, mesaHighGain
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .fenderClean:    "Fender Clean (Deluxe/Twin)"
+        case .marshallCrunch: "Marshall Crunch (JCM800)"
+        case .ampegBass:      "Ampeg Bass (SVT)"
+        case .mesaHighGain:   "Mesa High Gain (Rectifier)"
+        }
+    }
+    var shortName: String {
+        switch self {
+        case .fenderClean:    "Fender Clean"
+        case .marshallCrunch: "Marshall Crunch"
+        case .ampegBass:      "Ampeg Bass"
+        case .mesaHighGain:   "Mesa High Gain"
+        }
+    }
+}
+
+enum CabinetType: String, Codable, CaseIterable, Identifiable {
+    case jensen1x12      // Fender 1×12 Jensen P12Q
+    case greenback212    // Celestion Greenback 2×12
+    case vintage30_412   // Celestion Vintage 30 4×12
+    case ampeg810        // Ampeg 8×10 SVT
+    case flat            // No cabinet simulation
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .jensen1x12:    "Jensen 1×12 (Fender)"
+        case .greenback212:  "Greenback 2×12 (Marshall)"
+        case .vintage30_412: "Vintage 30 4×12 (Mesa)"
+        case .ampeg810:      "Ampeg 8×10 (Bass)"
+        case .flat:          "Flat (No Cabinet)"
+        }
+    }
+    var shortName: String {
+        switch self {
+        case .jensen1x12:    "Jensen 1×12"
+        case .greenback212:  "Greenback 2×12"
+        case .vintage30_412: "V30 4×12"
+        case .ampeg810:      "Ampeg 8×10"
+        case .flat:          "No Cab"
+        }
+    }
+}
+
+struct AmpModelParams: Codable, Equatable {
+    var amp:      AmpType     = .fenderClean
+    var cabinet:  CabinetType = .jensen1x12
+    var gain:     Float = 40    // %, 0...100
+    var bass:     Float = 50    // %, 0...100
+    var mid:      Float = 50    // %, 0...100
+    var treble:   Float = 50    // %, 0...100
+    var presence: Float = 50    // %, 0...100
+    var volume:   Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        amp      = (try? c.decodeIfPresent(AmpType.self,     forKey: .amp))     ?? .fenderClean
+        cabinet  = (try? c.decodeIfPresent(CabinetType.self, forKey: .cabinet)) ?? .jensen1x12
+        gain     = try c.decodeIfPresent(Float.self, forKey: .gain)     ?? 40
+        bass     = try c.decodeIfPresent(Float.self, forKey: .bass)     ?? 50
+        mid      = try c.decodeIfPresent(Float.self, forKey: .mid)      ?? 50
+        treble   = try c.decodeIfPresent(Float.self, forKey: .treble)   ?? 50
+        presence = try c.decodeIfPresent(Float.self, forKey: .presence) ?? 50
+        volume   = try c.decodeIfPresent(Float.self, forKey: .volume)   ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
+    }
+}
+
+// MARK: - Guitar drive pedal parameters
+
+struct ScreamerParams: Codable, Equatable {
+    var drive:    Float = 50    // %, 0...100
+    var tone:     Float = 50    // %, 0...100 — 700 Hz (warm) → 7 kHz (bright)
+    var level:    Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        drive    = try c.decodeIfPresent(Float.self, forKey: .drive)    ?? 50
+        tone     = try c.decodeIfPresent(Float.self, forKey: .tone)     ?? 50
+        level    = try c.decodeIfPresent(Float.self, forKey: .level)    ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
+    }
+}
+
+struct BossDistOneParams: Codable, Equatable {
+    var dist:     Float = 50    // %, 0...100
+    var tone:     Float = 50    // %, 0...100 — 800 Hz (warm) → 8 kHz (bright)
+    var level:    Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dist     = try c.decodeIfPresent(Float.self, forKey: .dist)     ?? 50
+        tone     = try c.decodeIfPresent(Float.self, forKey: .tone)     ?? 50
+        level    = try c.decodeIfPresent(Float.self, forKey: .level)    ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
+    }
+}
+
+struct VerminParams: Codable, Equatable {
+    var distortion: Float = 50  // %, 0...100
+    var filter:     Float = 30  // %, 0...100 — inverted: 0 = bright (5 kHz), 100 = dark (100 Hz)
+    var volume:     Float = 75  // %, 0...100
+    var autoGain:   Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        distortion = try c.decodeIfPresent(Float.self, forKey: .distortion) ?? 50
+        filter     = try c.decodeIfPresent(Float.self, forKey: .filter)     ?? 30
+        volume     = try c.decodeIfPresent(Float.self, forKey: .volume)     ?? 75
+        autoGain   = try c.decodeIfPresent(Bool.self,  forKey: .autoGain)   ?? false
+    }
+}
+
+struct HorsemanParams: Codable, Equatable {
+    var gain:     Float = 25    // %, 0...100 — 0 = clean boost, 100 = driven blend
+    var treble:   Float = 50    // %, 0...100 — sparkle above 3 kHz
+    var output:   Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        gain     = try c.decodeIfPresent(Float.self, forKey: .gain)     ?? 25
+        treble   = try c.decodeIfPresent(Float.self, forKey: .treble)   ?? 50
+        output   = try c.decodeIfPresent(Float.self, forKey: .output)   ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
     }
 }
 
@@ -1551,6 +1706,11 @@ struct ChannelFXSlot: Codable, Equatable {
     var punch: PunchParams = .init()
     var smartGate: SmartGateParams = .init()
     var makeRoom: MakeRoomParams = .init()
+    var screamer:    ScreamerParams    = .init()
+    var bossDistOne: BossDistOneParams = .init()
+    var vermin:      VerminParams      = .init()
+    var horseman:    HorsemanParams    = .init()
+    var ampModel:    AmpModelParams    = .init()
     /// Compressor (either character) sidechain
     var sidechain: SidechainParams = .init()
 
@@ -1578,8 +1738,13 @@ struct ChannelFXSlot: Codable, Equatable {
         air = try c.decodeIfPresent(AirParams.self, forKey: .air) ?? .init()
         punch = try c.decodeIfPresent(PunchParams.self, forKey: .punch) ?? .init()
         smartGate = try c.decodeIfPresent(SmartGateParams.self, forKey: .smartGate) ?? .init()
-        makeRoom = try c.decodeIfPresent(MakeRoomParams.self, forKey: .makeRoom) ?? .init()
-        sidechain = try c.decodeIfPresent(SidechainParams.self, forKey: .sidechain) ?? .init()
+        makeRoom    = try c.decodeIfPresent(MakeRoomParams.self,    forKey: .makeRoom)    ?? .init()
+        screamer    = try c.decodeIfPresent(ScreamerParams.self,    forKey: .screamer)    ?? .init()
+        bossDistOne = try c.decodeIfPresent(BossDistOneParams.self, forKey: .bossDistOne) ?? .init()
+        vermin      = try c.decodeIfPresent(VerminParams.self,      forKey: .vermin)      ?? .init()
+        horseman    = try c.decodeIfPresent(HorsemanParams.self,    forKey: .horseman)    ?? .init()
+        ampModel    = try c.decodeIfPresent(AmpModelParams.self,    forKey: .ampModel)    ?? .init()
+        sidechain   = try c.decodeIfPresent(SidechainParams.self,   forKey: .sidechain)   ?? .init()
     }
 }
 
