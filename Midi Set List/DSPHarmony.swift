@@ -83,7 +83,7 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
     private var sampleRate: Double = 48_000
     private var writeIndex = 0
     private var hopCounter = 0
-    private var period: Double = 192
+    private var period: Double = 192        // samples; last estimated (octave-guarded)
     private var lastMidi: Float = -1
     private var stableHops = 0
     private var lastVoicedIndex = Int.min / 2
@@ -191,7 +191,7 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
                            closeCoeff: Float(1 - exp(-1 / (sampleRate * 0.040))),
                            glideCoeff: 1 - exp(-1 / (sampleRate * 0.012)))
         let leadCoeff = Float(1 - exp(-1 / (sampleRate * 0.020)))
-        let holdSamples = Int(sampleRate * 0.06)
+        let holdSamples = Int(sampleRate * 0.12)
 
         // Work on locals; written back once per buffer
         var v0 = voice0, v1 = voice1, v2 = voice2
@@ -315,15 +315,13 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
         while true {
             let r = max(0.5, min(2, v.ratio))
             let hop = period / r
-            // Output half-length: one period re-scaled by Gender (reading a grain faster
-            // squeezes its resonances up), but always long enough to reach the next grain
             let h = max(16, min(Self.maxLag, Int(max(period / phi, 0.75 * hop).rounded())))
             let span = Double(h) * phi              // input half-span the grain reads
             let mark = Int(v.nextMark.rounded())
             guard mark - h <= t else { break }
 
             // Cut as recently as the input (and Humanize's delay) allows, stepping from the last
-            // cut by whole periods so grains line up in phase
+            // cut by whole stable periods so grains line up in phase
             let target = Double(mark - h) - span - 2 - delay
             var center = v.lastCenter + ((target - v.lastCenter) / period).rounded() * period
             while center + span + 2 > Double(t) { center -= period }
@@ -331,11 +329,20 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
             v.lastCenter = center
 
             let hD = Double(h)
+            // Chebyshev recurrence: cos((j+1)Δ) = 2cos(Δ)·cos(jΔ) - cos((j-1)Δ), Δ = π/h
+            // Replaces O(h) cos() calls with one cos() per grain + O(h) multiplications.
+            let cosD = cos(Double.pi / hD)
+            let twoCosD = 2.0 * cosD
+            var cPrev = cos((-hD - 1.0) * Double.pi / hD)  // cos at j = -h-1
+            var cCurr = -1.0                                 // cos(-π) = cos(-h·Δ)
             for j in -h...h {
-                let w = 0.5 + 0.5 * cos(Double.pi * Double(j) / hD)
+                let w = 0.5 + 0.5 * cCurr
                 let o = (mark + j) & Self.mask
                 v.ola[o] += Float(w * readAbsolute(center + Double(j) * phi))
                 v.olaWin[o] += Float(w)
+                let cNext = twoCosD * cCurr - cPrev
+                cPrev = cCurr
+                cCurr = cNext
             }
             v.nextMark += hop
         }
@@ -344,13 +351,15 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
     /// 4-point Hermite read at absolute input time `pos`
     @inline(__always) private func readAbsolute(_ pos: Double) -> Double {
         let i = Int(pos.rounded(.down))
-        let t = pos - Double(i)
-        let xm1 = Double(ring[(i - 1) & Self.mask]), x0 = Double(ring[i & Self.mask])
-        let x1 = Double(ring[(i + 1) & Self.mask]), x2 = Double(ring[(i + 2) & Self.mask])
-        let c1 = 0.5 * (x1 - xm1)
-        let c2 = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2
-        let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
-        return ((c3 * t + c2) * t + c1) * t + x0
+        let t = Float(pos - Double(i))   // sub-sample offset; Float precision is sufficient
+        let xm1 = ring[(i - 1) & Self.mask]
+        let x0  = ring[i & Self.mask]
+        let x1  = ring[(i + 1) & Self.mask]
+        let x2  = ring[(i + 2) & Self.mask]
+        let c1: Float = 0.5 * (x1 - xm1)
+        let c2: Float = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2
+        let c3: Float = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+        return Double(((c3 * t + c2) * t + c1) * t + x0)
     }
 
     // MARK: - Detection + harmony choice (once per hop)
@@ -413,8 +422,25 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
         let tauExact = Float(foundTau) + shift
         let midi = 69 + 12 * log2(sr / tauExact / 440)
 
-        period = Double(tauExact)
-        stableHops = abs(midi - lastMidi) < 0.75 ? stableHops + 1 : 1
+        let pitchStable = abs(midi - lastMidi) < 0.75
+        stableHops = pitchStable ? stableHops + 1 : 1
+        let tauD = Double(tauExact)
+        var periodTarget = tauD
+        if pitchStable && stableHops >= 2 {
+            let r = tauExact / Float(period)
+            if r > 1.7 && r < 2.3 && tauExact / 2 >= Float(tauMin) {
+                periodTarget = tauD / 2      // sub-harmonic detected; prefer octave-up period
+            } else if r > 0.43 && r < 0.57 && Int((tauD * 2).rounded()) <= tauMax {
+                periodTarget = tauD * 2      // harmonic detected; prefer octave-down period
+            } else if r > 1.2 || r < 0.83 {
+                periodTarget = period        // >20% on stable pitch: hold (YIN glitch)
+            }
+        }
+        if pitchStable {
+            period += (periodTarget - period) * 0.35
+        } else {
+            period = tauD
+        }
         lastMidi = midi
         detectedMidiBits.store(midi.bitPattern, ordering: .relaxed)
         guard stableHops >= requiredHops else { return }

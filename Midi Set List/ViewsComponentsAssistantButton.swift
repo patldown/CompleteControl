@@ -45,6 +45,7 @@ struct AssistantSheet: View {
     let currentTab: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @State private var input = ""
     @State private var isWorking = false
     @State private var result: AssistantResult?
@@ -292,6 +293,9 @@ struct AssistantSheet: View {
                         await MainActor.run {
                             undoStates[item.id] = (key: key, oldValue: oldValue)
                             result?.items.append(item)
+                            if value, let tabValue = AssistantRouter.tabValue(for: key) {
+                                navigation?.selectedTab = tabValue
+                            }
                         }
                     } else {
                         await MainActor.run {

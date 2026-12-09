@@ -42,6 +42,8 @@ private struct PerformSetListPicker: View {
     @State private var selectedID: NSManagedObjectID?
     @State private var showingBTMIDI = false
 
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+
     private var selected: SetList? {
         setLists.first { $0.objectID == selectedID }
     }
@@ -75,21 +77,24 @@ private struct PerformSetListPicker: View {
                 Text("Choose a Set List")
             }
 
-            Section {
-                NavigationLink {
-                    MIDIRemoteSettingsView()
-                } label: {
-                    LabeledContent {
-                        Text(remote.isEnabled ? remote.receiveChannelLabel : "Off")
+            if showMIDIFeatures {
+                Section {
+                    NavigationLink {
+                        MIDIRemoteSettingsView()
                     } label: {
-                        Label("MIDI Control", systemImage: "slider.horizontal.below.rectangle")
+                        LabeledContent {
+                            Text(remote.isEnabled ? remote.receiveChannelLabel : "Off")
+                        } label: {
+                            Label("MIDI Control", systemImage: "slider.horizontal.below.rectangle")
+                        }
+                    }
+                } footer: {
+                    if remote.isEnabled {
+                        Text("Snapshots on \(remote.snapshotRangeLabel). Previous / Next song on \(remote.binding(for: .previousSong)?.label ?? "—") / \(remote.binding(for: .nextSong)?.label ?? "—").")
                     }
                 }
-            } footer: {
-                if remote.isEnabled {
-                    Text("Snapshots on \(remote.snapshotRangeLabel). Previous / Next song on \(remote.binding(for: .previousSong)?.label ?? "—") / \(remote.binding(for: .nextSong)?.label ?? "—").")
-                }
             }
+
             PracticeRecordSection()
         }
         .navigationTitle("Perform")
@@ -295,6 +300,9 @@ private struct PerformPlayingView: View {
     @ObservedObject private var remote = MIDIRemoteSettings.shared
     private let music = AppleMusicReference.shared
 
+    @AppStorage("performShowSnapshots")      private var showSnapshots      = true
+    @AppStorage("performShowReferenceTrack") private var showReferenceTrack = true
+
     @State private var showingBTMIDI = false
     @State private var showingReferencePlayer = false
     /// Lyrics fill the window; the snapshot strip stays above them
@@ -342,9 +350,11 @@ private struct PerformPlayingView: View {
                     }
                 }
 
-                PerformSnapshotStrip(song: song)
-                    .id(song.objectID)
-                    .padding(.vertical, 10)
+                if showSnapshots {
+                    PerformSnapshotStrip(song: song)
+                        .id(song.objectID)
+                        .padding(.vertical, 10)
+                }
 
                 PerformLyricsPanel(song: song, isExpanded: $lyricsExpanded,
                                    title: "\(performance.songIndex + 1)/\(songs.count) · \(song.name)",
@@ -358,7 +368,7 @@ private struct PerformPlayingView: View {
                         if lyricsExpanded { songArrows(songs: songs) }
                     }
 
-                if !lyricsExpanded {
+                if !lyricsExpanded, remote.isEnabled {
                     remoteStatus
                         .padding(.horizontal)
                         .padding(.top, 8)
@@ -404,19 +414,21 @@ private struct PerformPlayingView: View {
                     Label("Bluetooth MIDI", systemImage: "wave.3.right")
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingReferencePlayer.toggle()
-                    if !showingReferencePlayer {
-                        music.stop()
-                        performance.practiceRate = 1.0
-                        performance.applyPracticeRate()
+            if showReferenceTrack {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingReferencePlayer.toggle()
+                        if !showingReferencePlayer {
+                            music.stop()
+                            performance.practiceRate = 1.0
+                            performance.applyPracticeRate()
+                        }
+                    } label: {
+                        Label("Reference Track", systemImage: showingReferencePlayer ? "headphones.circle.fill" : "headphones.circle")
+                            .foregroundStyle(showingReferencePlayer ? Color.accentColor : .primary)
                     }
-                } label: {
-                    Label("Reference Track", systemImage: showingReferencePlayer ? "headphones.circle.fill" : "headphones.circle")
-                        .foregroundStyle(showingReferencePlayer ? Color.accentColor : .primary)
+                    .accessibilityValue(showingReferencePlayer ? "On" : "Off")
                 }
-                .accessibilityValue(showingReferencePlayer ? "On" : "Off")
             }
         }
         .sheet(isPresented: $showingBTMIDI) {
@@ -424,6 +436,14 @@ private struct PerformPlayingView: View {
         }
         .onChange(of: performance.songIndex) { _, _ in
             if showingReferencePlayer { music.stop() }
+        }
+        .onChange(of: showReferenceTrack) { _, newValue in
+            if !newValue {
+                showingReferencePlayer = false
+                music.stop()
+                performance.practiceRate = 1.0
+                performance.applyPracticeRate()
+            }
         }
         .onDisappear {
             music.stop()
@@ -591,6 +611,7 @@ private struct PerformSongHeader: View {
     let index: Int
     let total: Int
     var nextSongName: String? = nil
+    @AppStorage("performShowMetronome") private var showMetronome = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -603,7 +624,7 @@ private struct PerformSongHeader: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
 
-            if song.bpm != nil {
+            if song.bpm != nil, showMetronome {
                 MetronomeControl(song: song)
             }
             if let notes = song.notes, !notes.isEmpty {

@@ -126,4 +126,30 @@ struct DSPBenchmarkTests {
         report("process()", ns: ns)
         KeyBandTable.clear(key: row)
     }
+
+    // MARK: - PitchGuide  (baseline: PSOLA emitGrains cos() per sample)
+
+    @Test func benchmarkPitchGuide() throws {
+        let k = PitchGuideKernel()
+        k.setSampleRate(Self.sr)
+        k.applyParams(PitchGuideParams())   // defaults: gate -45 dB, PSOLA on, 220 Hz in range
+        let buf = try makeBuf(channels: 1)
+        let ns = nsPerBuf { k.process(buf.mutableAudioBufferList, frameCount: Self.frames) }
+        print("\n[PitchGuide — cosine recurrence + Float Hermite]")
+        report("process()", ns: ns)
+    }
+
+    // MARK: - Harmony  (baseline: PSOLA emitGrains cos() × 3 voices)
+
+    @Test func benchmarkHarmony() throws {
+        let k = HarmonyKernel()
+        k.setSampleRate(Self.sr)
+        var p = HarmonyParams()
+        p.voice1.enabled = true; p.voice2.enabled = true; p.voice3.enabled = true
+        k.applyParams(p)
+        let buf = try makeBuf(channels: 2)
+        let ns = nsPerBuf { k.process(buf.mutableAudioBufferList, frameCount: Self.frames) }
+        print("\n[Harmony — cosine recurrence + Float Hermite × 3 voices]")
+        report("process()", ns: ns)
+    }
 }

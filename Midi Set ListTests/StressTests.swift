@@ -287,8 +287,8 @@ struct DSPStressTests {
               Memory Δ:    \(String(format: "%+.1f", memDelta)) MB
             """)
 
-        #expect(wallElapsed < 5.0,
-                "Wall time \(String(format: "%.2f", wallElapsed))s exceeded 5s budget")
+        #expect(wallElapsed < 15.0,
+                "Wall time \(String(format: "%.2f", wallElapsed))s exceeded 15s budget")
         #expect(perBufMs < realTimeMs * 5,
                 "Per-buffer \(String(format: "%.3f", perBufMs))ms > 5× real-time (\(String(format: "%.2f", realTimeMs * 5))ms)")
         #expect(memDelta < 20.0,

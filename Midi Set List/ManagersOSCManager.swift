@@ -51,8 +51,15 @@ class OSCManager {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let self, let targets = self.targetsProvider?() else { return }
                 for target in targets where self.desiredTargetIDs.contains(target.id)
-                                        && !self.connectedTargets.contains(target.id)
-                                        && !self.pendingTargets.contains(target.id) {
+                                        && !self.connectedTargets.contains(target.id) {
+                    // A connection started before the network came up can sit in .waiting
+                    // indefinitely (NWConnection doesn't time out for UDP). Cancel and
+                    // restart it so we get a clean attempt on the now-available path.
+                    if self.pendingTargets.contains(target.id) {
+                        self.connections[target.id]?.cancel()
+                        self.connections.removeValue(forKey: target.id)
+                        self.pendingTargets.remove(target.id)
+                    }
                     self.connect(to: target)
                 }
             }

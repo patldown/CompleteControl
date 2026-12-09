@@ -45,6 +45,9 @@ nonisolated final class PiezoBodyKernel: @unchecked Sendable {
     private var lastAmount: Float = -1, lastBody1: Float = -1, lastBody2: Float = -1
     private var envelopeDB: Double = -120
     private var outGain: Float = 1
+    private var compAttack: Double = 0
+    private var compRelease: Double = 0
+    private var compSmooth: Float = 0
 
     init() {
         coeffs.initialize(repeating: 0, count: Self.stages * 5)
@@ -62,7 +65,10 @@ nonisolated final class PiezoBodyKernel: @unchecked Sendable {
     func setSampleRate(_ sr: Double) {
         guard sr > 0 else { return }
         sampleRate = sr
-        lastAmount = -1   // recompute coefficients for the new rate
+        compAttack  = 1 - exp(-1 / (sr * 0.002))
+        compRelease = 1 - exp(-1 / (sr * 0.080))
+        compSmooth  = Float(1 - exp(-1 / (sr * 0.010)))
+        lastAmount = -1   // recompute filter coefficients for the new rate
         state.update(repeating: 0, count: 2 * Self.stages * 2)
     }
 
@@ -92,9 +98,6 @@ nonisolated final class PiezoBodyKernel: @unchecked Sendable {
         // Fast, gentle compressor on the louder channel: 1:1 at Amount 0, 3:1 at full
         let ratio = 1 + 2 * Double(amount)
         let threshold = -18.0, knee = 6.0
-        let attack = 1 - exp(-1 / (sampleRate * 0.002))
-        let release = 1 - exp(-1 / (sampleRate * 0.080))
-        let smooth = Float(1 - exp(-1 / (sampleRate * 0.010)))
         let level = Float(bitPattern: levelBits.load(ordering: .relaxed))
         let target = muteBits.load(ordering: .relaxed) ? 0
                    : (invertBits.load(ordering: .relaxed) ? -level : level)
@@ -103,6 +106,7 @@ nonisolated final class PiezoBodyKernel: @unchecked Sendable {
         var maxReduction: Double = 0
         var gain = outGain
         var env = envelopeDB
+        var compGain: Double = 1   // updated every 16 samples
         let c = coeffs, z = state
         for i in 0..<frameCount {
             // Filters, and the peak that drives the compressor
@@ -123,7 +127,7 @@ nonisolated final class PiezoBodyKernel: @unchecked Sendable {
             }
 
             let inDB = peak > 1e-6 ? 20 * log10(peak) : -120
-            env += (inDB > env ? attack : release) * (inDB - env)
+            env += (inDB > env ? compAttack : compRelease) * (inDB - env)
             let over = env - threshold
             let reduction: Double
             if over <= -knee / 2 {
@@ -135,9 +139,9 @@ nonisolated final class PiezoBodyKernel: @unchecked Sendable {
                 reduction = (1 - 1 / ratio) * over
             }
             maxReduction = max(maxReduction, reduction)
-            let compGain = pow(10, -reduction / 20)
+            if (i & 15) == 0 { compGain = reduction > 0 ? pow(10, -reduction / 20) : 1 }
 
-            gain += smooth * (target - gain)
+            gain += compSmooth * (target - gain)
             let g = Float(compGain) * gain
             if let d0 = ptr[0].mData?.assumingMemoryBound(to: Float.self) {
                 d0[i] = Float(filtered.0) * g

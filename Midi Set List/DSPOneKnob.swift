@@ -69,6 +69,9 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
     private var floorKnown = false
     private var windowMinDB = 0.0
     private var windowSamples = 0
+    /// Consecutive 0.5 s windows in which the gate never opened; floor freezes at 10 (5 s)
+    private var silentWindows = 0
+    private var gateOpenedInWindow = false
     /// Samples left before the level meter has settled after a reset
     private var warmup = 0
     private var gateGain = 0.0                      // dB
@@ -76,6 +79,23 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
     private var holdSamples = 0
     private let voice = VoiceDetector()
     private var voiceHoldLeft = 0
+    // Cached rate-dependent coefficients — computed in setSampleRate(), read on the audio thread
+    private var levelCoeff: Double = 0
+    private var signalRise: Double = 0
+    private var signalFall: Double = 0
+    private var gateWindow: Int = 0
+    private var gateHold: Int = 0
+    private var gateAttackHold: Int = 0  // grace period covering leading consonants (~30 ms)
+    private var attackHoldLeft = 0
+    private var airEnvCoeff: Double = 0
+    private var punchFastA: Double = 0
+    private var punchFastR: Double = 0
+    private var punchSlowA: Double = 0
+    private var punchSlowR: Double = 0
+    private var punchSmooth: Double = 0
+    private var warmthLastDrive: Double = -1
+    private var warmthLastTube: Bool = false
+    private var warmthTopCoeff: Double = 0
 
     init(mode: OneKnobMode) {
         self.mode = mode
@@ -96,9 +116,25 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
         lastChoice = -1
         floorKnown = false
         windowSamples = 0
+        silentWindows = 0
+        gateOpenedInWindow = false
         warmup = Int(sr * 0.05)
         voice.reset(sampleRate: sr)
         voiceHoldLeft = 0
+        levelCoeff  = 1 - exp(-1 / (sr * 0.020))
+        signalRise  = 1 - exp(-1 / (sr * 0.200))
+        signalFall  = 3.0 / sr
+        gateWindow  = Int(sr * 0.5)
+        gateHold        = Int(sr * 0.080)
+        gateAttackHold  = Int(sr * 0.030)  // 30 ms covers most leading consonants
+        attackHoldLeft  = 0
+        airEnvCoeff = 1 - exp(-1 / (sr * 0.010))
+        punchFastA  = 1 - exp(-1 / (sr * 0.0005))
+        punchFastR  = 1 - exp(-1 / (sr * 0.050))
+        punchSlowA  = 1 - exp(-1 / (sr * 0.020))
+        punchSlowR  = 1 - exp(-1 / (sr * 0.050))
+        punchSmooth = 1 - exp(-1 / (sr * 0.001))
+        warmthLastDrive = -1
         z.update(repeating: 0, count: Self.maxChannels * 16)
         prev.update(repeating: 0, count: Self.maxChannels)
     }
@@ -145,17 +181,26 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
 
     // MARK: Warmth
 
+    /// Rational-approximation tanh, accurate to < 0.01 % for |x| ≤ 4 (covers all drive levels used here)
+    @inline(__always) private static func fastTanh(_ x: Double) -> Double {
+        let x2 = x * x; return x * (27 + x2) / (27 + 9 * x2)
+    }
+
     private func warmth(_ ptr: UnsafeMutableAudioBufferListPointer, channels: Int, frames: Int,
                         drive d: Double, tube: Bool) {
         guard d > 0.001 else { return }
         let g = 1 + 9 * d * d                       // up to +20 dB into the clipper
         let bias = tube ? 0.25 * d : 0
-        let biasOut = tanh(g * bias)
+        let biasOut = Self.fastTanh(g * bias)
         // The bias moves the clipper off its steepest point; scale back so quiet signals stay at unity
         let unity = 1 / max(0.1, 1 - biasOut * biasOut)
         // Tape rounds off the very top as it's pushed (one-pole at 18 kHz → ~11 kHz)
-        let topHz = tube ? 20_000.0 : 18_000 - 7_000 * d
-        let topCoeff = 1 - exp(-2 * Double.pi * min(topHz, sampleRate * 0.45) / sampleRate)
+        if tube != warmthLastTube || abs(d - warmthLastDrive) > 0.001 {
+            let topHz = tube ? 20_000.0 : 18_000 - 7_000 * d
+            warmthTopCoeff = 1 - exp(-2 * Double.pi * min(topHz, sampleRate * 0.45) / sampleRate)
+            warmthLastDrive = d; warmthLastTube = tube
+        }
+        let topCoeff = warmthTopCoeff
         let c = lp2x
         for ch in 0..<channels {
             guard let data = ptr[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
@@ -167,7 +212,7 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
                 var out = 0.0
                 for half in 0..<2 {
                     let u = half == 0 ? 0.5 * (last + x) : x
-                    let shaped = (tanh(g * (u + bias)) - biasOut) / g * unity
+                    let shaped = (Self.fastTanh(g * (u + bias)) - biasOut) / g * unity
                     let y = c.0 * shaped + z[s]
                     z[s] = c.1 * shaped - c.3 * y + z[s + 1]
                     z[s + 1] = c.2 * shaped - c.4 * y
@@ -187,7 +232,6 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
         guard a > 0.001 else { return }
         let c = hp
         let blend = 0.6 * a
-        let envCoeff = 1 - exp(-1 / (sampleRate * 0.010))
         for ch in 0..<channels {
             guard let data = ptr[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
             let s = ch * 16
@@ -199,7 +243,7 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
                 z[s + 1] = c.2 * x - c.4 * h
                 // New harmonics at a steady ratio whatever the level: normalise by the band's
                 // envelope, shape (odd from the soft clip, even from the square), scale back
-                z[s + 4] += envCoeff * (abs(h) - z[s + 4])
+                z[s + 4] += airEnvCoeff * (abs(h) - z[s + 4])
                 let env = z[s + 4] + 1e-6
                 let u = h / env
                 let n = env * (tanh(2 * u) / 2 + 0.25 * u * u)
@@ -219,22 +263,22 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
             punchGainBits.store(Float(0).bitPattern, ordering: .relaxed)
             return
         }
-        let fastA = 1 - exp(-1 / (sampleRate * 0.0005)), fastR = 1 - exp(-1 / (sampleRate * 0.050))
-        let slowA = 1 - exp(-1 / (sampleRate * 0.020)), slowR = 1 - exp(-1 / (sampleRate * 0.050))
-        let smooth = 1 - exp(-1 / (sampleRate * 0.001))
         let exponent = 1.5 * k
         var fast = fastEnv, slow = slowEnv, gain = punchGain
+        var punchTarget: Double = gain   // updated every 16 samples
         for i in 0..<frames {
             var peak = 0.0
             for ch in 0..<channels {
                 if let d = ptr[ch].mData?.assumingMemoryBound(to: Float.self) { peak = max(peak, abs(Double(d[i]))) }
             }
-            fast += (peak > fast ? fastA : fastR) * (peak - fast)
-            slow += (peak > slow ? slowA : slowR) * (peak - slow)
-            // Rises above 1 at each hit; ~1 on steady sound
-            let ratio = slow > 1e-6 ? max(0.25, min(4, fast / slow)) : 1
-            let target = max(0.25, min(4, pow(ratio, exponent)))   // ±12 dB at most
-            gain += smooth * (target - gain)
+            fast += (peak > fast ? punchFastA : punchFastR) * (peak - fast)
+            slow += (peak > slow ? punchSlowA : punchSlowR) * (peak - slow)
+            if (i & 15) == 0 {
+                // Rises above 1 at each hit; ~1 on steady sound
+                let ratio = slow > 1e-6 ? max(0.25, min(4, fast / slow)) : 1
+                punchTarget = max(0.25, min(4, pow(ratio, exponent)))   // ±12 dB at most
+            }
+            gain += punchSmooth * (punchTarget - gain)
             let g = Float(gain)
             for ch in 0..<channels {
                 if let d = ptr[ch].mData?.assumingMemoryBound(to: Float.self) { d[i] *= g }
@@ -248,24 +292,21 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
 
     private func gate(_ ptr: UnsafeMutableAudioBufferListPointer, channels: Int, frames: Int,
                       sensitivity s: Double, depthDB: Double) {
-        let levelCoeff = 1 - exp(-1 / (sampleRate * 0.020))
         // The floor is the quietest moment of each half-second window, averaged: it drops
         // quickly to a quieter window (a gap between notes) and rises slowly (~3 s) when
         // the windows get louder. The playing level follows loud passages and decays slowly.
-        let window = Int(sampleRate * 0.5)
-        let signalRise = 1 - exp(-1 / (sampleRate * 0.200))
-        let signalFall = 3.0 / sampleRate
         // Opens over 1 ms and closes over 150 ms, both evenly in dB (as gates are heard)
         let openStep = max(1, depthDB) / (sampleRate * 0.001)
         let closeStep = max(1, depthDB) / (sampleRate * 0.150)
-        let hold = Int(sampleRate * 0.080)
         let duck = bleedDuckBits.load(ordering: .relaxed)
         let voiceHold = Int(sampleRate * 0.3)
         var voiceLeft = voiceHoldLeft
         var level = levelEnv, floor = floorDB, signal = signalDB
         var windowMin = windowMinDB, windowCount = windowSamples, known = floorKnown
+        var silent = silentWindows, openedInWin = gateOpenedInWindow
         var settle = warmup
         var gain = gateGain, open = gateOpen, holdLeft = holdSamples
+        var attackLeft = attackHoldLeft
         var effective = open
         var threshold = -120.0
 
@@ -284,9 +325,17 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
                 windowMin = windowCount == 0 ? db : min(windowMin, db)
                 windowCount += 1
             }
-            if windowCount >= window {
+            if windowCount >= gateWindow {
                 if !known { floor = windowMin; known = true }
-                else { floor += (windowMin < floor ? 0.6 : 0.15) * (windowMin - floor) }
+                else {
+                    // After 10 consecutive silent windows (~5 s without a gate open), stop the
+                    // floor from drifting further down. It can still follow a louder room up.
+                    // This prevents the threshold from collapsing to near-zero between sets.
+                    if openedInWin { silent = 0 } else { silent = min(silent + 1, 20) }
+                    let downCoeff = silent >= 10 ? 0.0 : 0.6
+                    floor += (windowMin < floor ? downCoeff : 0.15) * (windowMin - floor)
+                }
+                openedInWin = false
                 windowCount = 0
             }
             floor = min(floor, signal - 12)
@@ -295,11 +344,16 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
 
             // Opens between the floor and the playing level; Sensitivity moves it up
             threshold = floor + 3 + (0.15 + 0.7 * s) * max(0, signal - floor - 3)
+            let wasOpen = open
             if db > threshold + 2 {
-                open = true; holdLeft = hold
+                open = true; holdLeft = gateHold; openedInWin = true
+                // On each new gate open, start a 30 ms grace window so leading consonants
+                // aren't clipped before the voice detector confirms pitch.
+                if !wasOpen { attackLeft = gateAttackHold }
             } else if db < threshold - 2 {
                 if holdLeft > 0 { holdLeft -= 1 } else { open = false }
             }
+            if attackLeft > 0 { attackLeft -= 1 }
             effective = open
             if duck {
                 // Only listen while the level could open the gate; quieter input isn't singing
@@ -309,7 +363,8 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
                 } else if voiceLeft > 0 {
                     voiceLeft -= 1
                 }
-                effective = open && voiceLeft > 0
+                // Grace period covers leading consonants; voice hold covers the rest of the phrase
+                effective = open && (voiceLeft > 0 || attackLeft > 0)
             }
             // gain holds dB here: 0 = open, −depth = closed
             gain = effective ? min(0, gain + openStep) : max(-depthDB, gain - closeStep)
@@ -320,7 +375,9 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
         }
         levelEnv = level; floorDB = floor; signalDB = signal
         windowMinDB = windowMin; windowSamples = windowCount; floorKnown = known; warmup = settle
+        silentWindows = silent; gateOpenedInWindow = openedInWin
         gateGain = gain; gateOpen = open; holdSamples = holdLeft; voiceHoldLeft = voiceLeft
+        attackHoldLeft = attackLeft
         gateOpenFlag.store(effective, ordering: .relaxed)
         voiceFlag.store(duck && voiceLeft > 0, ordering: .relaxed)
         gateThresholdBits.store(Float(threshold).bitPattern, ordering: .relaxed)

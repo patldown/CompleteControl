@@ -26,123 +26,130 @@ struct ConnectionsView: View {
     @State private var lastError: String?
     @State private var showingError = false
 
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    if midiManager.isInitialized {
-                        HStack {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text("MIDI System Ready")
+                if showMIDIFeatures {
+                    Section {
+                        if midiManager.isInitialized {
+                            HStack {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                Text("MIDI System Ready")
+                            }
+                        } else {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text("MIDI System Error")
+                            }
+
+                            if let error = midiManager.lastError {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    } else {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text("MIDI System Error")
+
+                        if !midiManager.connectedDevices.isEmpty {
+                            Button {
+                                showingTestSheet = true
+                            } label: {
+                                Label("Test Connection", systemImage: "waveform")
+                            }
                         }
-                        
-                        if let error = midiManager.lastError {
-                            Text(error)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+
+                        if let lastCommand = midiManager.lastSentCommand {
+                            LabeledContent("Last Sent") {
+                                Text(lastCommand)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-                    
-                    if !midiManager.connectedDevices.isEmpty {
-                        Button {
-                            showingTestSheet = true
-                        } label: {
-                            Label("Test Connection", systemImage: "waveform")
-                        }
+                    } header: {
+                        Text("MIDI")
                     }
 
-                    if let lastCommand = midiManager.lastSentCommand {
-                        LabeledContent("Last Sent") {
-                            Text(lastCommand)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("MIDI")
-                }
-
-                Section {
-                    ForEach(midiManager.availableSources) { source in
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(source.displayName)
-                                if let manufacturer = source.manufacturer {
-                                    Text(manufacturer)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    Section {
+                        ForEach(midiManager.availableSources) { source in
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(source.displayName)
+                                    if let manufacturer = source.manufacturer {
+                                        Text(manufacturer)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
+                            } icon: {
+                                Image(systemName: "arrow.down.circle")
+                                    .foregroundStyle(.green)
                             }
-                        } icon: {
-                            Image(systemName: "arrow.down.circle")
-                                .foregroundStyle(.green)
                         }
+                        if midiManager.availableSources.isEmpty {
+                            Text("No MIDI inputs found")
+                                .foregroundStyle(.secondary)
+                        }
+                        NavigationLink {
+                            MIDIRemoteSettingsView()
+                        } label: {
+                            Label("MIDI Receive & Control", systemImage: "slider.horizontal.below.rectangle")
+                        }
+                    } header: {
+                        HStack {
+                            Text("MIDI Inputs")
+                            Spacer()
+                            Text("\(midiManager.availableSources.count)")
+                                .foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        Text("The app listens to every input — foot controllers, keyboards, Bluetooth MIDI.")
                     }
-                    if midiManager.availableSources.isEmpty {
-                        Text("No MIDI inputs found")
-                            .foregroundStyle(.secondary)
+
+                    Section {
+                        ForEach(midiManager.availableDevices) { device in
+                            DeviceRowView(
+                                device: device,
+                                isConnected: midiManager.isConnected(device)
+                            ) {
+                                midiManager.toggleConnection(for: device)
+                            }
+                        }
+
+                        if midiManager.availableDevices.isEmpty {
+                            ContentUnavailableView {
+                                Label("No Devices Found", systemImage: "cable.connector")
+                            } description: {
+                                Text("Make sure your MIDI devices are connected and powered on")
+                            } actions: {
+                                Button("Scan Again") {
+                                    midiManager.scanForDevices()
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("MIDI Outputs")
+                            Spacer()
+                            Text("\(midiManager.availableDevices.count)")
+                                .foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        Text("Tap a device to connect or disconnect. Connected devices receive MIDI commands.")
                     }
-                    NavigationLink {
-                        MIDIRemoteSettingsView()
-                    } label: {
-                        Label("MIDI Receive & Control", systemImage: "slider.horizontal.below.rectangle")
-                    }
-                } header: {
-                    HStack {
-                        Text("MIDI Inputs")
-                        Spacer()
-                        Text("\(midiManager.availableSources.count)")
-                            .foregroundStyle(.secondary)
-                    }
-                } footer: {
-                    Text("The app listens to every input — foot controllers, keyboards, Bluetooth MIDI.")
                 }
 
                 Section {
-                    ForEach(midiManager.availableDevices) { device in
-                        DeviceRowView(
-                            device: device,
-                            isConnected: midiManager.isConnected(device)
-                        ) {
-                            midiManager.toggleConnection(for: device)
+                    if showMIDIFeatures {
+                        Button {
+                            showingBTMIDI = true
+                        } label: {
+                            Label("Pair Bluetooth MIDI Device", systemImage: "wave.3.right")
                         }
-                    }
-                    
-                    if midiManager.availableDevices.isEmpty {
-                        ContentUnavailableView {
-                            Label("No Devices Found", systemImage: "cable.connector")
-                        } description: {
-                            Text("Make sure your MIDI devices are connected and powered on")
-                        } actions: {
-                            Button("Scan Again") {
-                                midiManager.scanForDevices()
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("MIDI Outputs")
-                        Spacer()
-                        Text("\(midiManager.availableDevices.count)")
-                            .foregroundStyle(.secondary)
-                    }
-                } footer: {
-                    Text("Tap a device to connect or disconnect. Connected devices receive MIDI commands.")
-                }
-
-                Section {
-                    Button {
-                        showingBTMIDI = true
-                    } label: {
-                        Label("Pair Bluetooth MIDI Device", systemImage: "wave.3.right")
                     }
                     NavigationLink {
                         PedalSettingsView()
@@ -156,36 +163,40 @@ struct ConnectionsView: View {
                 } header: {
                     Text("Bluetooth")
                 } footer: {
-                    Text("Bluetooth MIDI gear — foot controllers, keyboards — pairs here, then shows under MIDI Inputs and Outputs above. Page-turner pedals pair in the device's Bluetooth settings.")
+                    Text(showMIDIFeatures
+                         ? "Bluetooth MIDI gear — foot controllers, keyboards — pairs here, then shows under MIDI Inputs and Outputs above. Page-turner pedals pair in the device's Bluetooth settings."
+                         : "Page-turner pedals pair in the device's Bluetooth settings.")
                 }
 
-                Section {
-                    ForEach(oscTargets) { target in
-                        OSCTargetRow(target: target)
-                            .swipeActions(edge: .leading) {
-                                Button("Edit") { editingOSCTarget = target }.tint(.blue)
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button("Delete", role: .destructive) { deleteOSCTarget(target) }
-                            }
-                    }
-                    Button {
-                        showingAddOSCTarget = true
-                    } label: {
-                        Label("Add OSC Device", systemImage: "plus.circle")
-                    }
-                } header: {
-                    HStack {
-                        Text("OSC / Network")
-                        Spacer()
-                        Text("\(oscTargets.count)")
-                            .foregroundStyle(.secondary)
-                    }
-                } footer: {
-                    if let address = oscManager.lastSentAddress {
-                        Text("Mixers and other network gear, such as a Behringer XR18 or X32. Last sent: \(address)")
-                    } else {
-                        Text("Mixers and other network gear, such as a Behringer XR18 or X32. Swipe a device to edit or delete it.")
+                if showOSCFeatures {
+                    Section {
+                        ForEach(oscTargets) { target in
+                            OSCTargetRow(target: target)
+                                .swipeActions(edge: .leading) {
+                                    Button("Edit") { editingOSCTarget = target }.tint(.blue)
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button("Delete", role: .destructive) { deleteOSCTarget(target) }
+                                }
+                        }
+                        Button {
+                            showingAddOSCTarget = true
+                        } label: {
+                            Label("Add OSC Device", systemImage: "plus.circle")
+                        }
+                    } header: {
+                        HStack {
+                            Text("OSC / Network")
+                            Spacer()
+                            Text("\(oscTargets.count)")
+                                .foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        if let address = oscManager.lastSentAddress {
+                            Text("Mixers and other network gear, such as a Behringer XR18 or X32. Last sent: \(address)")
+                        } else {
+                            Text("Mixers and other network gear, such as a Behringer XR18 or X32. Swipe a device to edit or delete it.")
+                        }
                     }
                 }
 
@@ -194,24 +205,30 @@ struct ConnectionsView: View {
             .offlineStatusBadge()
             .performShortcut()
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        midiManager.scanForDevices()
-                    } label: {
-                        Label("Scan", systemImage: "arrow.clockwise")
+                if showMIDIFeatures {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            midiManager.scanForDevices()
+                        } label: {
+                            Label("Scan", systemImage: "arrow.clockwise")
+                        }
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
-                        Button {
-                            showingBTMIDI = true
-                        } label: {
-                            Label("Pair Bluetooth MIDI Device", systemImage: "wave.3.right")
+                        if showMIDIFeatures {
+                            Button {
+                                showingBTMIDI = true
+                            } label: {
+                                Label("Pair Bluetooth MIDI Device", systemImage: "wave.3.right")
+                            }
                         }
-                        Button {
-                            showingAddOSCTarget = true
-                        } label: {
-                            Label("Add OSC Device", systemImage: "network")
+                        if showOSCFeatures {
+                            Button {
+                                showingAddOSCTarget = true
+                            } label: {
+                                Label("Add OSC Device", systemImage: "network")
+                            }
                         }
                     } label: {
                         Label("Add Connection", systemImage: "plus")

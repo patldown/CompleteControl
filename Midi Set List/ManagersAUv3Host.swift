@@ -40,7 +40,8 @@ final class AUv3Host {
 
     // MARK: - Plugin discovery
 
-    /// All installed AUv3 effect and music-effect components, sorted by name.
+    /// All installed third-party AUv3 effect and music-effect components, sorted by name.
+    /// Excludes our own built-in AUs ('MSLS') and Apple's system AUs ('appl').
     static func availableEffects() -> [AVAudioUnitComponent] {
         let manager = AVAudioUnitComponentManager.shared()
         var seen = Set<String>()
@@ -52,6 +53,8 @@ final class AUv3Host {
                 componentManufacturer: 0, componentFlags: 0, componentFlagsMask: 0
             )
             for c in manager.components(matching: desc) {
+                let mfr = c.audioComponentDescription.componentManufacturer
+                guard mfr != 0x4D534C53 && mfr != 0x6170706C else { continue }
                 let key = c.componentID
                 if seen.insert(key).inserted { components.append(c) }
             }

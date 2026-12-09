@@ -185,6 +185,9 @@ struct SongsLibraryView: View {
 struct SongRowView: View {
     let song: Song
 
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(song.name)
@@ -207,16 +210,18 @@ struct SongRowView: View {
             }
 
             HStack(spacing: 4) {
-                Label("\(song.commands.count)", systemImage: "list.bullet")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-
-                if !song.commands.isEmpty, let first = song.sortedCommands.first {
-                    Text("·").foregroundStyle(.tertiary).font(.caption)
-                    Text(first.displayDescription)
+                if showMIDIFeatures || showOSCFeatures {
+                    Label("\(song.commands.count)", systemImage: "list.bullet")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+
+                    if !song.commands.isEmpty, let first = song.sortedCommands.first {
+                        Text("·").foregroundStyle(.tertiary).font(.caption)
+                        Text(first.displayDescription)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
 
                 if let bpm = song.bpm {

@@ -15,11 +15,28 @@ struct SettingsView: View {
     @FetchRequest(sortDescriptors: [SortDescriptor(\.orderIndexRaw)]) private var roles: FetchedResults<BandRole>
     @AppStorage(SongDefaults.timeSignatureKey) private var defaultTimeSignature = ""
 
+    @AppStorage("showTabDevices")     private var showTabDevices     = true
+    @AppStorage("showTabConnections") private var showTabConnections = true
+    @AppStorage("showTabActivity")    private var showTabActivity    = true
+    @AppStorage("showTabHelp")        private var showTabHelp        = true
+
+    @AppStorage("performShowMetronome")      private var performShowMetronome      = true
+    @AppStorage("performShowReferenceTrack") private var performShowReferenceTrack = true
+    @AppStorage("performShowSnapshots")      private var performShowSnapshots      = true
+
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+
     var body: some View {
         NavigationStack {
             List {
+                tabVisibilitySection
+                performScreenSection
+                featureVisibilitySection
                 midiSection
-                mixerLinkSection
+                if showOSCFeatures {
+                    mixerLinkSection
+                }
                 bandSection
                 lyricsSection
                 metronomeSection
@@ -49,17 +66,61 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Tab Visibility
+
+    private var tabVisibilitySection: some View {
+        Section {
+            Toggle(isOn: $showTabDevices) { Label("Devices", systemImage: "pianokeys") }
+            Toggle(isOn: $showTabConnections) { Label("Connections", systemImage: "cable.connector") }
+            Toggle(isOn: $showTabActivity) { Label("Activity", systemImage: "waveform") }
+            Toggle(isOn: $showTabHelp) { Label("Help", systemImage: "questionmark.circle") }
+        } header: {
+            Text("Tabs")
+        } footer: {
+            Text("Hide tabs you don't use. Perform, Set Lists, Songs, and Settings are always visible.")
+        }
+    }
+
+    // MARK: - Perform Screen
+
+    private var performScreenSection: some View {
+        Section {
+            Toggle(isOn: $performShowMetronome) { Label("Metronome", systemImage: "metronome") }
+            Toggle(isOn: $performShowReferenceTrack) { Label("Reference Track", systemImage: "headphones.circle") }
+            Toggle(isOn: $performShowSnapshots) { Label("Snapshot Strip", systemImage: "square.3.layers.3d") }
+        } header: {
+            Text("Perform Screen")
+        } footer: {
+            Text("Hide sections you don't use while performing. The Metronome row appears on songs with a BPM; Reference Track is the Apple Music player; Snapshot Strip sends MIDI commands.")
+        }
+    }
+
+    // MARK: - Features
+
+    private var featureVisibilitySection: some View {
+        Section {
+            Toggle(isOn: $showMIDIFeatures) { Label("MIDI Features", systemImage: "pianokeys.fill") }
+            Toggle(isOn: $showOSCFeatures)  { Label("OSC / Mixer Features", systemImage: "slider.vertical.3") }
+        } header: {
+            Text("Features")
+        } footer: {
+            Text("Turn off categories you don't use. MIDI hides MIDI clock and channel-control settings. OSC hides the Mixer Link. Snapshot commands are hidden when both are off.")
+        }
+    }
+
     // MARK: - MIDI
 
     private var midiSection: some View {
         Section {
-            NavigationLink {
-                MIDIRemoteSettingsView()
-            } label: {
-                LabeledContent {
-                    Text(remote.isEnabled ? remote.receiveChannelLabel : "Off")
+            if showMIDIFeatures {
+                NavigationLink {
+                    MIDIRemoteSettingsView()
                 } label: {
-                    Label("MIDI Receive & Control", systemImage: "slider.horizontal.below.rectangle")
+                    LabeledContent {
+                        Text(remote.isEnabled ? remote.receiveChannelLabel : "Off")
+                    } label: {
+                        Label("MIDI Receive & Control", systemImage: "slider.horizontal.below.rectangle")
+                    }
                 }
             }
             NavigationLink {
@@ -72,9 +133,11 @@ struct SettingsView: View {
                 }
             }
         } header: {
-            Text("MIDI & Pedals")
+            Text(showMIDIFeatures ? "MIDI & Pedals" : "Pedals")
         } footer: {
-            Text("MIDI: choose the receive channel and which messages recall snapshots or change songs. Page-turner pedals: Bluetooth pedals that act as a keyboard, for turning pages and more.")
+            Text(showMIDIFeatures
+                 ? "MIDI: choose the receive channel and which messages recall snapshots or change songs. Page-turner pedals: Bluetooth pedals that act as a keyboard, for turning pages and more."
+                 : "Bluetooth pedals that act as a keyboard, for turning pages and more.")
         }
     }
 

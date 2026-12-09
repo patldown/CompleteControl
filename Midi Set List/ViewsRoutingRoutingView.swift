@@ -8,6 +8,7 @@
 //
 
 import AVFoundation
+import CoreAudioKit
 import CoreData
 import SwiftUI
 import Synchronization
@@ -287,7 +288,8 @@ struct ChannelStripView: View {
             ) { updatedSlot in
                 // Read current channel fresh to avoid stale capture when onSave is called mid-edit
                 guard var c = store.channels.first(where: { $0.id == channelID }) else { return }
-                let typeChanged = updatedSlot.type != c.slots[target.slotIndex].type
+                let prev = c.slots[target.slotIndex]
+                let typeChanged = updatedSlot.type != prev.type || updatedSlot.auv3 != prev.auv3
                 c.slots[target.slotIndex] = updatedSlot
                 // A Harmony using the Pitch Guide's settings follows it (store.update does the
                 // same; done here too so the engine below gets the synced slots)
@@ -445,7 +447,7 @@ struct ChannelStripView: View {
             if fxExpanded {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
                           spacing: 6) {
-                    ForEach(0..<6, id: \.self) { i in
+                    ForEach(0..<8, id: \.self) { i in
                         FXSlotBlockView(slot: channel.slots[i]) {
                             fxEditTarget = FXEditTarget(slotIndex: i)
                         } onBypassToggle: {
@@ -456,19 +458,19 @@ struct ChannelStripView: View {
                         .dropDestination(for: String.self) { items, _ in
                             guard let parts = items.first?.split(separator: ":"), parts.count == 2,
                                   String(parts[0]) == channelID.uuidString,
-                                  let src = Int(parts[1]), (0..<6).contains(src), src != i
+                                  let src = Int(parts[1]), (0..<8).contains(src), src != i
                             else { return false }
                             moveFXSlot(from: src, to: i)
                             return true
                         } isTargeted: { targeted in
                             if targeted { fxDropTarget = i } else if fxDropTarget == i { fxDropTarget = nil }
                         }
-                        .modifier(FXDeleteMenu(hasEffect: channel.slots[i].type != nil) { removeFXSlot(i) })
+                        .modifier(FXDeleteMenu(hasEffect: channel.slots[i].type != nil || channel.slots[i].auv3 != nil) { removeFXSlot(i) })
                     }
                 }
                 .padding(8)
             } else {
-                ForEach(0..<6, id: \.self) { i in
+                ForEach(0..<8, id: \.self) { i in
                     FXSlotRowView(slot: channel.slots[i],
                                   liveUnit: engine.liveAudioUnit(channelID: channelID, slotIndex: i)) {
                         fxEditTarget = FXEditTarget(slotIndex: i)
@@ -483,15 +485,15 @@ struct ChannelStripView: View {
                     .dropDestination(for: String.self) { items, _ in
                         guard let parts = items.first?.split(separator: ":"), parts.count == 2,
                               String(parts[0]) == channelID.uuidString,
-                              let src = Int(parts[1]), (0..<6).contains(src), src != i
+                              let src = Int(parts[1]), (0..<8).contains(src), src != i
                         else { return false }
                         moveFXSlot(from: src, to: i)
                         return true
                     } isTargeted: { targeted in
                         if targeted { fxDropTarget = i } else if fxDropTarget == i { fxDropTarget = nil }
                     }
-                    .modifier(FXDeleteMenu(hasEffect: channel.slots[i].type != nil) { removeFXSlot(i) })
-                    if i < 5 { Divider() }
+                    .modifier(FXDeleteMenu(hasEffect: channel.slots[i].type != nil || channel.slots[i].auv3 != nil) { removeFXSlot(i) })
+                    if i < 7 { Divider() }
                 }
             }
         }
@@ -979,7 +981,13 @@ struct FXSlotRowView: View {
             HStack(spacing: 6) {
                 Button(action: onTap) {
                     HStack(spacing: 6) {
-                        if let type = slot.type {
+                        if let identity = slot.auv3 {
+                            Image(systemName: "puzzlepiece.extension.fill")
+                                .foregroundStyle(Color.accentColor).font(.caption2).frame(width: 14)
+                            Text(identity.name)
+                                .font(.caption)
+                                .foregroundStyle(slot.isBypassed ? .tertiary : .primary)
+                        } else if let type = slot.type {
                             Image(systemName: type.systemImage)
                                 .foregroundStyle(Color.accentColor).font(.caption2).frame(width: 14)
                             Text(type.displayName)
@@ -998,12 +1006,12 @@ struct FXSlotRowView: View {
                 }
                 .buttonStyle(.plain)
 
-                if slot.type != nil {
+                if slot.type != nil || slot.auv3 != nil {
                     BypassChip(isBypassed: slot.isBypassed, action: onBypassToggle)
                         .frame(width: 44, height: 40)
                 }
             }
-            .padding(.leading, 10).padding(.trailing, slot.type == nil ? 10 : 2)
+            .padding(.leading, 10).padding(.trailing, (slot.type == nil && slot.auv3 == nil) ? 10 : 2)
 
             if let db = gainIndicatorDB {
                 GainStagingBar(db: db)
@@ -1074,7 +1082,20 @@ struct FXSlotBlockView: View {
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 3) {
-                if let type = slot.type {
+                if let identity = slot.auv3 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "puzzlepiece.extension.fill")
+                            .font(.caption2).foregroundStyle(Color.accentColor)
+                        Text(identity.name).font(.caption.weight(.semibold)).lineLimit(2)
+                    }
+                    .padding(.trailing, 30)
+                    Spacer(minLength: 2)
+                    if slot.isBypassed {
+                        Text("Bypassed").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                    } else {
+                        Text("AUv3").font(.caption2).foregroundStyle(.secondary)
+                    }
+                } else if let type = slot.type {
                     HStack(spacing: 4) {
                         Image(systemName: type.systemImage)
                             .font(.caption2).foregroundStyle(Color.accentColor)
@@ -1100,7 +1121,7 @@ struct FXSlotBlockView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 82, maxHeight: 82,
-                   alignment: slot.type == nil ? .center : .topLeading)
+                   alignment: (slot.type == nil && slot.auv3 == nil) ? .center : .topLeading)
             .padding(6)
             .opacity(slot.isBypassed ? 0.6 : 1)
             .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
@@ -1108,7 +1129,7 @@ struct FXSlotBlockView: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-            if slot.type != nil {
+            if slot.type != nil || slot.auv3 != nil {
                 BypassChip(isBypassed: slot.isBypassed, action: onBypassToggle)
                     .frame(width: 40, height: 36)
             }
@@ -1372,6 +1393,9 @@ struct FXSlotEditorSheet: View {
     private let original: ChannelFXSlot
     /// The slot's running AU at sheet-open time; updated via fetchLiveUnit after type changes
     @State private var currentLiveUnit: AUAudioUnit?
+    @State private var showingAUv3Editor = false
+    @State private var availableAUv3: [AVAudioUnitComponent] = []
+    @State private var auv3SearchDone = false
     /// Called after the engine rebuilds following a type change to get the new AU
     let fetchLiveUnit: () -> AUAudioUnit?
     /// Harmony can take its key and detection from it
@@ -1406,15 +1430,17 @@ struct FXSlotEditorSheet: View {
     }
 
     /// Make Room with nothing to listen to can't be kept: only Cancel (or another type)
-    private var canConfirm: Bool { slot.type != .makeRoom || canMakeRoom }
+    private var canConfirm: Bool { slot.type != .makeRoom || canMakeRoom || slot.auv3 != nil }
 
-    /// One "Compressor" in the list; its Character picks the Smooth (opto) or Punchy (FET) engine
+    /// One "Compressor" in the list; its Character picks the Smooth (opto) or Punchy (FET) engine.
+    /// Selecting a built-in type also clears any loaded AUv3.
     private var typeSelection: Binding<BuiltInFXType?> {
         Binding(
             get: { slot.type == .fetComp ? .optoComp : slot.type },
             set: { new in
                 if new == .optoComp, slot.type == .fetComp { return }
                 slot.type = new
+                if new != nil { slot.auv3 = nil; slot.auv3State = nil }
             }
         )
     }
@@ -1427,20 +1453,34 @@ struct FXSlotEditorSheet: View {
         NavigationStack {
             Form {
                 Section("Effect") {
-                    Picker("Type", selection: typeSelection) {
-                        Text("None").tag(Optional<BuiltInFXType>.none)
-                        ForEach(addableTypes) { type in
-                            Label(type == .optoComp ? "Compressor" : type.displayName,
-                                  systemImage: type == .optoComp ? "gauge.with.dots.needle.33percent" : type.systemImage)
-                                .tag(Optional(type))
+                    if slot.auv3 == nil {
+                        Picker("Type", selection: typeSelection) {
+                            Text("None").tag(Optional<BuiltInFXType>.none)
+                            ForEach(addableTypes) { type in
+                                Label(type == .optoComp ? "Compressor" : type.displayName,
+                                      systemImage: type == .optoComp ? "gauge.with.dots.needle.33percent" : type.systemImage)
+                                    .tag(Optional(type))
+                            }
                         }
+                    } else {
+                        Label(slot.auv3!.name, systemImage: "puzzlepiece.extension.fill")
+                        Button("Remove AUv3 Plugin") {
+                            slot.auv3 = nil
+                            slot.auv3State = nil
+                            slot.isBypassed = false
+                            onSave(slot)
+                        }
+                        .foregroundStyle(.red)
                     }
-                    if slot.type != nil {
+                    if slot.type != nil || slot.auv3 != nil {
                         Toggle("Bypassed", isOn: $slot.isBypassed)
                     }
-
                 }
-                if let type = slot.type, !slot.isBypassed {
+                if slot.auv3 != nil {
+                    Section {
+                        Button("Open Plugin Editor") { showingAUv3Editor = true }
+                    }
+                } else if let type = slot.type, !slot.isBypassed {
                     switch type {
                     case .gain:       GainEditor(params: $slot.gain)
                     case .eq3Band:    EQ3BandEditor(params: $slot.eq)
@@ -1483,6 +1523,57 @@ struct FXSlotEditorSheet: View {
                                        kernel: live(MakeRoomAudioUnit.self)?.kernel)
                     }
                 }
+                if slot.type == nil && slot.auv3 == nil {
+                    Section("AUv3 Plugins") {
+                        if availableAUv3.isEmpty {
+                            if auv3SearchDone {
+                                Text("No third-party AUv3 effects found. Install apps that include AUv3 audio effects.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Label("Searching for plugins…", systemImage: "magnifyingglass")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        ForEach(availableAUv3, id: \.componentID) { component in
+                            Button {
+                                let desc = component.audioComponentDescription
+                                slot.auv3 = AUv3SlotIdentity(
+                                    componentType: desc.componentType,
+                                    componentSubType: desc.componentSubType,
+                                    componentManufacturer: desc.componentManufacturer,
+                                    name: component.name)
+                                slot.type = nil
+                                onSave(slot)
+                                Task { @MainActor in
+                                    for _ in 0..<8 {
+                                        try? await Task.sleep(for: .milliseconds(500))
+                                        if let unit = fetchLiveUnit() { currentLiveUnit = unit; break }
+                                    }
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(component.name).foregroundStyle(.primary)
+                                    Text(component.manufacturerName)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .task {
+                // For AUv3 slots already configured: wait for engine to finish loading the plugin node
+                if slot.auv3 != nil && currentLiveUnit == nil {
+                    for _ in 0..<8 {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if let unit = fetchLiveUnit() { currentLiveUnit = unit; break }
+                    }
+                }
+                // For empty slots: scan for installable third-party plugins
+                guard slot.type == nil && slot.auv3 == nil else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                availableAUv3 = AUv3Host.availableEffects()
+                auv3SearchDone = true
             }
             .onChange(of: slot.type) { _, newType in
                 guard newType != nil else { return }
@@ -1493,16 +1584,29 @@ struct FXSlotEditorSheet: View {
                     currentLiveUnit = fetchLiveUnit()
                 }
             }
+            .sheet(isPresented: $showingAUv3Editor, onDismiss: {
+                // Capture the plugin's current state so it survives engine rebuilds
+                if let unit = fetchLiveUnit(),
+                   let state = unit.fullState,
+                   let data = try? NSKeyedArchiver.archivedData(withRootObject: state,
+                                                                requiringSecureCoding: false) {
+                    slot.auv3State = data
+                    onSave(slot)
+                }
+            }) {
+                AUv3PluginEditorView(fetchUnit: fetchLiveUnit, name: slot.auv3?.name ?? "Plugin")
+            }
             .navigationTitle("FX Slot")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) {
-                        if slot.type != original.type {
-                            // Type was changed mid-edit: restore original type via a full rebuild
+                        let pluginChanged = slot.type != original.type || slot.auv3 != original.auv3
+                        if pluginChanged {
+                            // Plugin identity changed: restore original via a full rebuild
                             onSave(original)
-                        } else {
-                            // Same type: restore params instantly via the live kernel
+                        } else if slot.auv3 == nil {
+                            // Same built-in type: restore params instantly via the live kernel
                             (currentLiveUnit as? ReverbAudioUnit)?.kernel.applyParams(original.reverb)
                             (currentLiveUnit as? DelayAudioUnit)?.kernel.applyParams(original.delay)
                             (currentLiveUnit as? FeedbackNotchAudioUnit)?.kernel.applyParams(original.feedbackNotch)
@@ -1519,16 +1623,80 @@ struct FXSlotEditorSheet: View {
                             (currentLiveUnit as? HarmonyAudioUnit)?.kernel
                                 .applyParams(original.harmony.resolved(songKey: AudioRoutingEngine.shared.songKey))
                         }
+                        // AUv3 same plugin: plugin state already live; no revert attempted
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(original.type == nil && slot.type != nil ? "Add" : "Done") { onSave(slot); dismiss() }
+                    let isAdding = original.type == nil && original.auv3 == nil
+                                   && (slot.type != nil || slot.auv3 != nil)
+                    Button(isAdding ? "Add" : "Done") { onSave(slot); dismiss() }
                         .disabled(!canConfirm)
                 }
             }
         }
     }
+}
+
+// MARK: - AUv3 plugin editor (hosts the plugin's own view controller)
+
+/// Fetches the live AUAudioUnit from the engine (retrying while the engine rebuilds),
+/// then asks it for its native view controller. The button is always enabled — loading
+/// happens inside the sheet so the user gets feedback rather than a disabled button.
+private struct AUv3PluginEditorView: View {
+    let fetchUnit: () -> AUAudioUnit?
+    let name: String
+    @State private var pluginVC: UIViewController?
+    @State private var failed = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if failed {
+                    ContentUnavailableView(
+                        "Plugin Unavailable",
+                        systemImage: "puzzlepiece.extension",
+                        description: Text("Could not connect to the plugin. Make sure the engine is running and try again.")
+                    )
+                } else if let vc = pluginVC {
+                    AUViewControllerHostView(viewController: vc)
+                        .ignoresSafeArea()
+                } else {
+                    ProgressView("Connecting to plugin…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .task {
+            // Retry until the engine finishes rebuilding (AVAudioUnit.instantiate is async)
+            var au: AUAudioUnit?
+            for _ in 0..<10 {
+                if let unit = fetchUnit() { au = unit; break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let au else { failed = true; return }
+            let vc = await withCheckedContinuation { (cont: CheckedContinuation<UIViewController?, Never>) in
+                au.requestViewController { cont.resume(returning: $0) }
+            }
+            if let vc { pluginVC = vc } else { failed = true }
+        }
+    }
+}
+
+private struct AUViewControllerHostView: UIViewControllerRepresentable {
+    let viewController: UIViewController
+    func makeUIViewController(context: Context) -> UIViewController { viewController }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {}
 }
 
 // MARK: - FX parameter editors

@@ -85,6 +85,18 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - AUv3 slot identity
+
+/// Identifies a third-party AUv3 effect plugin loaded into a channel FX slot.
+/// The three component codes are the stable cross-device identity; name is stored for display
+/// even when the plugin is not installed on the current device.
+struct AUv3SlotIdentity: Codable, Equatable {
+    var componentType: UInt32
+    var componentSubType: UInt32
+    var componentManufacturer: UInt32
+    var name: String
+}
+
 // MARK: - BPM subdivision (shared by Delay and Reverb pre-delay sync)
 
 enum BPMSubdivision: String, Codable, CaseIterable, Identifiable {
@@ -1434,10 +1446,10 @@ extension PitchScale {
 struct PitchGuideParams: Codable, Equatable {
     var key: Int = 0                    // 0=C … 11=B
     var scale: PitchScale = .major
-    // Defaults are Natural – Tight, A Little, All the Way
-    var retuneSpeed: Float = 60         // ms to land on the note, 0...400; 0 = instant (robotic)
+    // Defaults are Natural – Loose, A Little, Mostly
+    var retuneSpeed: Float = 150        // ms to land on the note, 0...400; 0 = instant (robotic)
     var tolerance: Float = 10           // cents, 0...50; deviations this small are left alone
-    var amount: Float = 100             // %, 0...100; how much of the error is removed
+    var amount: Float = 50              // %, 0...100; how much of the error is removed
     var humanize: Float = 20            // %, 0...100; slows retune on held notes
     /// Show the four correction sliders instead of the Speed / Flex / Amount choices
     var customCorrection: Bool = false
@@ -1484,6 +1496,9 @@ struct PitchGuideParams: Codable, Equatable {
         humanize = try c.decodeIfPresent(Float.self, forKey: .humanize) ?? d.humanize
         if let custom = try c.decodeIfPresent(Bool.self, forKey: .customCorrection) {
             customCorrection = custom
+            // Choice values changed (e.g. Mostly: 75→50). If a save claimed to be using choices
+            // but no longer matches any, snap to the nearest ones rather than showing blank pickers.
+            if !customCorrection && !matchesChoices { snapToChoices() }
         } else if retuneSpeed == 50 && tolerance == 10 && amount == 100 && humanize == 0 {
             // Saved before the choices, on the old defaults: move to the nearest choices
             snapToChoices()
@@ -1609,7 +1624,7 @@ enum TuneAmount: CaseIterable, Identifiable {
     }
 
     var amount: Float {
-        switch self { case .nudge: 40; case .mostly: 75; case .allTheWay: 100 }
+        switch self { case .nudge: 40; case .mostly: 50; case .allTheWay: 100 }
     }
 }
 
@@ -1687,6 +1702,10 @@ extension PitchGuideParams {
 
 struct ChannelFXSlot: Codable, Equatable {
     var type: BuiltInFXType? = nil
+    /// Non-nil when a third-party AUv3 effect is loaded; `type` must be nil in that case
+    var auv3: AUv3SlotIdentity? = nil
+    /// Serialised `[String: Any]` full state from the AUv3 plugin's last editor session
+    var auv3State: Data? = nil
     var isBypassed: Bool = false
     var gain: GainParams = .init()
     var eq: EQ3BandParams = .init()
@@ -1720,6 +1739,8 @@ struct ChannelFXSlot: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         type = try? c.decodeIfPresent(BuiltInFXType.self, forKey: .type)
+        auv3 = try c.decodeIfPresent(AUv3SlotIdentity.self, forKey: .auv3)
+        auv3State = try c.decodeIfPresent(Data.self, forKey: .auv3State)
         isBypassed = try c.decodeIfPresent(Bool.self, forKey: .isBypassed) ?? false
         gain = try c.decodeIfPresent(GainParams.self, forKey: .gain) ?? .init()
         eq = try c.decodeIfPresent(EQ3BandParams.self, forKey: .eq) ?? .init()
@@ -1837,7 +1858,7 @@ struct OutputRoute: Codable, Hashable {
 struct ChannelMacro: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String = "Preset"
-    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 6)
+    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 8)
     var output: OutputRoute = .init()
     var volume: Float = 1.0
     var isMuted: Bool = false
@@ -1855,7 +1876,7 @@ struct AudioChannel: Codable, Identifiable, Equatable {
     var output: OutputRoute = .init()
     var volume: Float = 1.0
     var isMuted: Bool = false
-    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 6)
+    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 8)
     var macros: [ChannelMacro] = []
     /// 1-based channel on the linked mixer; nil = same as the interface input
     var mixerChannel: Int? = nil
@@ -1880,7 +1901,7 @@ extension ChannelMacro {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Preset"
-        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 6)
+        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 8)
         output = try decodeOutput(c, key: .output, decoder: decoder)
         volume = try c.decodeIfPresent(Float.self, forKey: .volume) ?? 1
         isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
@@ -1897,7 +1918,7 @@ extension AudioChannel {
         output = try decodeOutput(c, key: .output, decoder: decoder)
         volume = try c.decodeIfPresent(Float.self, forKey: .volume) ?? 1
         isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
-        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 6)
+        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 8)
         macros = try c.decodeIfPresent([ChannelMacro].self, forKey: .macros) ?? []
         mixerChannel = try c.decodeIfPresent(Int.self, forKey: .mixerChannel)
     }

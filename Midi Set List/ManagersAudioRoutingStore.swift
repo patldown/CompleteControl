@@ -36,10 +36,19 @@ final class AudioRoutingStore {
     private(set) var outputChannelCount: Int = 2
     private(set) var isExternalInterfaceConnected: Bool = false
 
-    private static let fileURL: URL = {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AudioRoutingChannels.json")
-    }()
+    /// The port UID of the interface whose channel profile is currently loaded; nil = no interface
+    private var loadedInterfaceUID: String? = nil
+
+    private static func fileURL(for interfaceUID: String?) -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let uid = interfaceUID else {
+            return docs.appendingPathComponent("AudioRoutingChannels.json")
+        }
+        let safe = uid.unicodeScalars.map {
+            CharacterSet.alphanumerics.contains($0) ? String($0) : "_"
+        }.joined()
+        return docs.appendingPathComponent("AudioRoutingChannels_\(safe).json")
+    }
 
     private init() {
         load()
@@ -58,40 +67,42 @@ final class AudioRoutingStore {
                 Task { @MainActor [weak self] in self?.refreshHardwareInfo() }
             }
         }
+        // At launch the session is .soloAmbient, which routes to built-in speakers —
+        // USB interfaces (e.g. Focusrite) never appear in currentRoute.outputs until
+        // the session is activated with a recording-capable category. Probe on the
+        // next run-loop tick so the initial render isn't blocked.
+        Task { @MainActor [weak self] in self?.enableInputEnumeration() }
     }
 
     // MARK: - Persistence
 
     private func load() {
-        guard let data = try? Data(contentsOf: Self.fileURL),
+        let url = Self.fileURL(for: loadedInterfaceUID)
+        // First time this interface connects, fall back to the default file as a starting
+        // point — this migrates channels set up before per-interface profiles were added.
+        let effectiveURL: URL
+        if loadedInterfaceUID != nil && !FileManager.default.fileExists(atPath: url.path) {
+            effectiveURL = Self.fileURL(for: nil)
+        } else {
+            effectiveURL = url
+        }
+        guard let data = try? Data(contentsOf: effectiveURL),
               let decoded = try? JSONDecoder().decode([AudioChannel].self, from: data)
-        else { return }
+        else { channels = []; return }
         // Older saves could hold duplicate names; make them unique so /app/ addresses are unambiguous
         var fixed: [AudioChannel] = []
         var needsSave = false
         for var channel in decoded {
             channel.name = Self.uniqueName(channel.name, excluding: channel.id, among: fixed)
-            // Migrate: expand channels saved with fewer than 6 FX slots
-            if channel.slots.count < 6 {
-                channel.slots += Array(repeating: ChannelFXSlot(), count: 6 - channel.slots.count)
+            // Migrate: expand channels saved with fewer than 8 FX slots
+            if channel.slots.count < 8 {
+                channel.slots += Array(repeating: ChannelFXSlot(), count: 8 - channel.slots.count)
                 needsSave = true
             }
-            for i in channel.macros.indices where channel.macros[i].slots.count < 6 {
+            for i in channel.macros.indices where channel.macros[i].slots.count < 8 {
                 channel.macros[i].slots += Array(repeating: ChannelFXSlot(),
-                                                 count: 6 - channel.macros[i].slots.count)
+                                                 count: 8 - channel.macros[i].slots.count)
                 needsSave = true
-            }
-            // Migrate: clear reverb/delay slots (removed; interface handles room FX onboard)
-            for i in channel.slots.indices where channel.slots[i].type == .reverb || channel.slots[i].type == .delay {
-                channel.slots[i] = ChannelFXSlot()
-                needsSave = true
-            }
-            for mi in channel.macros.indices {
-                for si in channel.macros[mi].slots.indices
-                where channel.macros[mi].slots[si].type == .reverb || channel.macros[mi].slots[si].type == .delay {
-                    channel.macros[mi].slots[si] = ChannelFXSlot()
-                    needsSave = true
-                }
             }
             // Migrate: Bleed Duck moved from Pitch Guide to Smart Gate
             if channel.slots.moveBleedDuckToSmartGate() != nil { needsSave = true }
@@ -138,7 +149,13 @@ final class AudioRoutingStore {
 
     func save() {
         guard let data = try? JSONEncoder().encode(channels) else { return }
-        try? data.write(to: Self.fileURL, options: .atomic)
+        try? data.write(to: Self.fileURL(for: loadedInterfaceUID), options: .atomic)
+    }
+
+    private func switchProfile(to newUID: String?) {
+        save()                      // persist channels for the interface that was active
+        loadedInterfaceUID = newUID
+        load()                      // load (or start fresh) for the new interface
     }
 
     // MARK: - Channel management
@@ -174,7 +191,15 @@ final class AudioRoutingStore {
         let externalTypes: Set<AVAudioSession.Port> = [.usbAudio, .lineIn, .lineOut, .thunderbolt]
         let route = session.currentRoute
         let routePorts = route.outputs + route.inputs + (session.availableInputs ?? [])
-        isExternalInterfaceConnected = routePorts.contains { externalTypes.contains($0.portType) }
+        let externalPort = routePorts.first { externalTypes.contains($0.portType) }
+        isExternalInterfaceConnected = externalPort != nil
+
+        // Load the channel profile for this interface if it changed (connect, disconnect,
+        // or swap to a different device)
+        let newUID = externalPort?.uid
+        if newUID != loadedInterfaceUID {
+            switchProfile(to: newUID)
+        }
 
         let outChannels = session.maximumOutputNumberOfChannels
         outputChannelCount = max(2, outChannels)
@@ -207,9 +232,29 @@ final class AudioRoutingStore {
         if !categorySupportsInput(session.category) && !Metronome.shared.isRunning {
             try? session.setCategory(.playAndRecord, mode: .default,
                                      options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
-            try? session.setActive(true)
+            // Skip setActive(true) when Apple Music is playing: re-activating the session
+            // during a category change interrupts ApplicationMusicPlayer even with .mixWithOthers.
+            // The category change alone is enough when the session is already active.
+            if !AppleMusicReference.shared.isPlaying {
+                try? session.setActive(true)
+            }
+        }
+        // Set the interface as the preferred input so iOS routes it as both input AND output —
+        // this makes maximumOutputNumberOfChannels return the interface's channel count rather
+        // than the iPad speaker's 2, even before the routing engine has been started.
+        if let port = externalInputPort {
+            try? session.setPreferredInput(port)
         }
         refreshHardwareInfo()
+        // Some interfaces (e.g. Focusrite USB) take a moment to appear in availableInputs
+        // and to be reflected in maximumOutputNumberOfChannels after the category change settles.
+        // Retry once if inputs are empty or the output count still looks like the iPad's 2.
+        let needsRetry = (availableInputs.isEmpty || outputChannelCount <= 2) && isExternalInterfaceConnected
+        guard needsRetry else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            self?.refreshHardwareInfo()
+        }
     }
 
     private func categorySupportsInput(_ category: AVAudioSession.Category) -> Bool {

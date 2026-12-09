@@ -53,8 +53,8 @@ nonisolated final class ReverbKernel: @unchecked Sendable {
     private static let erGainL: [Float]  = [ 0.80, -0.55,  0.50, -0.42,  0.38, -0.32,  0.28, -0.24]
     private static let erGainR: [Float]  = [ 0.80,  0.55, -0.50,  0.42, -0.38,  0.32, -0.28,  0.24]
 
-    // LFO rates (Hz): irrational spacing prevents inter-comb beating
-    private static let lfoRates: [Float] = [0.13, 0.19, 0.29, 0.37, 0.47, 0.59, 0.71, 0.83]
+    // LFO rates (Hz): sub-0.1 Hz keeps pitch deviation < 0.2 cents; spacing prevents beating
+    private static let lfoRates: [Float] = [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10]
 
     // MARK: - Buffer capacities (headroom for 96 kHz)
     private static let combCap     = 4096    // > 1640 * 96000/44100 ≈ 3569
@@ -174,8 +174,8 @@ nonisolated final class ReverbKernel: @unchecked Sendable {
         let fixedGain: Float = 0.015   // normalises 8-comb summing
 
         // Update LFOs once per block (triangle wave — avoids trig in render loop)
-        // ±3 ms depth smears comb resonances without audible pitch artifacts
-        let modDepth = Int(Float(sampleRate) * 0.003 + 0.5)
+        // ±0.25 ms depth smears comb resonances; sub-0.1 Hz rates keep pitch deviation < 0.2 cents
+        let modDepth = Int(Float(sampleRate) * 0.00025 + 0.5)
         let inv_sr   = Float(1.0 / sampleRate)
         for j in 0..<8 {
             var ph = lfoPhase[j] + Self.lfoRates[j] * Float(frameCount) * inv_sr

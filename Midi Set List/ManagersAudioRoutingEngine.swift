@@ -168,6 +168,18 @@ final class AudioRoutingEngine {
             version: 1
         )
         AUAudioUnit.registerSubclass(
+            DelayAudioUnit.self,
+            as: DelayAudioUnit.componentDescription,
+            name: "Delay",
+            version: 1
+        )
+        AUAudioUnit.registerSubclass(
+            ReverbAudioUnit.self,
+            as: ReverbAudioUnit.componentDescription,
+            name: "Reverb",
+            version: 1
+        )
+        AUAudioUnit.registerSubclass(
             AmpModelAudioUnit.self,
             as: AmpModelAudioUnit.componentDescription,
             name: "Amp + Cabinet",
@@ -223,7 +235,7 @@ final class AudioRoutingEngine {
                   let stereo = AVAudioFormat(standardFormatWithSampleRate: hardwareOut.sampleRate, channels: 2)
             else { throw RoutingError.noOutput }
 
-            buildGraph(in: eng, stereo: stereo, hardwareIn: hardwareIn, hardwareOut: hardwareOut)
+            await buildGraph(in: eng, stereo: stereo, hardwareIn: hardwareIn, hardwareOut: hardwareOut)
             linkMakeRoom()
             eng.prepare()
             try eng.start()
@@ -264,7 +276,7 @@ final class AudioRoutingEngine {
     //                  output packer (each bus → one output, mono, or a pair) ─▶ outputNode
 
     private func buildGraph(in eng: AVAudioEngine, stereo: AVAudioFormat,
-                            hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) {
+                            hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
         graphs = [:]
         packerBus = [:]
         graphFormat = stereo
@@ -276,13 +288,13 @@ final class AudioRoutingEngine {
         self.packer = packer
 
         for channel in store.channels {
-            buildChannel(channel, in: eng)
+            await buildChannel(channel, in: eng)
         }
         connectInputs(in: eng)
     }
 
     /// Picker + fader + FX chain for one channel (its picker still needs connectInputs)
-    private func buildChannel(_ channel: AudioChannel, in eng: AVAudioEngine, startSilent: Bool = false) {
+    private func buildChannel(_ channel: AudioChannel, in eng: AVAudioEngine, startSilent: Bool = false) async {
         guard let stereo = graphFormat else { return }
         let picker = AVAudioUnitEffect(audioComponentDescription: InputPickerAudioUnit.componentDescription)
         eng.attach(picker)
@@ -306,19 +318,22 @@ final class AudioRoutingEngine {
         eng.attach(outputMixer)
         var graph = ChannelGraph(picker: picker, inputMixer: inputMixer, loopMixer: loopMixer,
                                  outputMixer: outputMixer, fxNodes: [])
-        buildChain(for: channel, into: &graph, in: eng)
+        await buildChain(for: channel, into: &graph, in: eng)
         graphs[channel.id] = graph
         updateOutput(of: channel)
     }
 
     /// FX nodes from the channel's fader to its output pair
-    private func buildChain(for channel: AudioChannel, into graph: inout ChannelGraph, in eng: AVAudioEngine) {
+    private func buildChain(for channel: AudioChannel, into graph: inout ChannelGraph, in eng: AVAudioEngine) async {
         guard let stereo = graphFormat else { return }
         var nodes: [AVAudioNode?] = []
         eng.connect(graph.inputMixer, to: graph.loopMixer, format: stereo)
         var tail: AVAudioNode = graph.loopMixer
         for slot in channel.slots {
-            if let node = makeNode(for: slot) {
+            let node: AVAudioNode? = slot.auv3 != nil
+                ? await makeAUv3Node(for: slot)
+                : makeNode(for: slot)
+            if let node {
                 eng.attach(node)
                 eng.connect(tail, to: node, format: stereo)
                 tail = node
@@ -333,6 +348,30 @@ final class AudioRoutingEngine {
             eng.connect(graph.outputMixer, to: packer, fromBus: 0, toBus: AVAudioNodeBus(bus), format: stereo)
         }
         graph.fxNodes = nodes
+    }
+
+    /// Instantiates a third-party AUv3 effect out-of-process and restores its saved state.
+    private func makeAUv3Node(for slot: ChannelFXSlot) async -> AVAudioNode? {
+        guard let identity = slot.auv3 else { return nil }
+        let desc = AudioComponentDescription(
+            componentType: identity.componentType,
+            componentSubType: identity.componentSubType,
+            componentManufacturer: identity.componentManufacturer,
+            componentFlags: 0, componentFlagsMask: 0)
+        return await withCheckedContinuation { continuation in
+            AVAudioUnit.instantiate(with: desc, options: .loadOutOfProcess) { unit, _ in
+                guard let unit else { continuation.resume(returning: nil); return }
+                if let data = slot.auv3State,
+                   let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) {
+                    unarchiver.requiresSecureCoding = false
+                    if let state = unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey) as? [String: Any] {
+                        unit.auAudioUnit.fullState = state
+                    }
+                }
+                unit.auAudioUnit.shouldBypassEffect = slot.isBypassed
+                continuation.resume(returning: unit)
+            }
+        }
     }
 
     private func teardownChain(_ graph: ChannelGraph, in eng: AVAudioEngine) {
@@ -379,21 +418,16 @@ final class AudioRoutingEngine {
     /// FX type changes (rebuilds its chain), channel added, channel removed.
     /// The channel fades out ~10 ms, is rebuilt, and fades back in; others keep playing.
     func syncChannel(_ id: UUID) {
-        guard isRunning, let eng = engine else { return }
+        guard isRunning else { return }
         guard !syncing.contains(id) else { pendingSync.insert(id); return }
         let started = Date()
         guard graphs[id] != nil else {
-            // Added
-            guard let channel = store.channels.first(where: { $0.id == id }) else { return }
-            buildChannel(channel, in: eng, startSilent: true)
-            connectInputs(in: eng)
-            linkMakeRoom()
-            if !eng.isRunning { try? eng.start() }
-            if let mixer = graphs[id]?.inputMixer {
-                fade(mixer, to: channel.isMuted ? 0 : channel.volume) { [weak self] in
-                    self?.logRebuild(channel.displayName, "added", since: started)
-                }
-            }
+            // Channel added: restart cleanly — hot-wiring a new input bus onto the running
+            // packer races allocateRenderResources on the audio thread (same issue as delete)
+            guard store.channels.contains(where: { $0.id == id }) else { return }
+            logRebuild(store.channels.first { $0.id == id }?.displayName ?? "channel",
+                       "restarting engine for channel add", since: started)
+            Task { await start() }
             return
         }
 
@@ -449,8 +483,14 @@ final class AudioRoutingEngine {
             let eq = AVAudioUnitEQ(numberOfBands: 3)
             applyEQ(slot.eq, to: eq)
             return eq
-        case .reverb, .delay:
-            return nil   // removed; interface handles room FX onboard
+        case .reverb:
+            let effect = AVAudioUnitEffect(audioComponentDescription: ReverbAudioUnit.componentDescription)
+            (effect.auAudioUnit as? ReverbAudioUnit)?.kernel.applyParams(slot.reverb)
+            return effect
+        case .delay:
+            let effect = AVAudioUnitEffect(audioComponentDescription: DelayAudioUnit.componentDescription)
+            (effect.auAudioUnit as? DelayAudioUnit)?.kernel.applyParams(slot.delay)
+            return effect
         case .levelRider:
             // AVAudioUnitEffect(audioComponentDescription:) calls AudioComponentFindNext,
             // which finds subclasses registered via AUAudioUnit.registerSubclass — sync,
@@ -539,7 +579,7 @@ final class AudioRoutingEngine {
     /// only this channel is rebuilt.
     func applyMacro(_ macro: ChannelMacro, to channelID: UUID) {
         guard var channel = store.channels.first(where: { $0.id == channelID }) else { return }
-        let previousTypes = channel.slots.map(\.type)
+        let previousSlots = channel.slots
         channel.slots = macro.slots
         channel.output = macro.output
         channel.volume = macro.volume
@@ -547,7 +587,7 @@ final class AudioRoutingEngine {
         store.update(channel)
 
         updateOutput(of: channel)
-        if macro.slots.map(\.type) != previousTypes {
+        if zip(macro.slots, previousSlots).contains(where: { $0.type != $1.type || $0.auv3 != $1.auv3 }) {
             syncChannel(channelID)
             return
         }
@@ -636,7 +676,7 @@ final class AudioRoutingEngine {
     func applySlot(_ slot: ChannelFXSlot, channelID: UUID, slotIndex: Int) {
         guard let graph = graphs[channelID], graph.fxNodes.indices.contains(slotIndex) else { return }
         guard let node = graph.fxNodes[slotIndex] else {
-            if slot.type != nil { syncChannel(channelID) }
+            if slot.type != nil || slot.auv3 != nil { syncChannel(channelID) }
             return
         }
         applySlotParams(slot, to: node)
@@ -644,12 +684,13 @@ final class AudioRoutingEngine {
         if let type = slot.type, [.makeRoom, .tone, .optoComp, .fetComp].contains(type) { linkMakeRoom() }
     }
 
-    /// The running in-house AU in a channel's slot, for live editing, ring-out and meters.
-    /// Nil when the engine is stopped or the slot has no AU node in the current graph.
+    /// The running AU in a channel's slot, for live editing, ring-out and meters.
+    /// Works for both built-in (AVAudioUnitEffect) and third-party AUv3 (AVAudioUnit) nodes.
     func liveAudioUnit(channelID: UUID, slotIndex: Int) -> AUAudioUnit? {
-        guard let nodes = graphs[channelID]?.fxNodes, nodes.indices.contains(slotIndex),
-              let effect = nodes[slotIndex] as? AVAudioUnitEffect else { return nil }
-        return effect.auAudioUnit
+        guard let nodes = graphs[channelID]?.fxNodes, nodes.indices.contains(slotIndex) else { return nil }
+        if let effect = nodes[slotIndex] as? AVAudioUnitEffect { return effect.auAudioUnit }
+        if let unit = nodes[slotIndex] as? AVAudioUnit { return unit.auAudioUnit }
+        return nil
     }
 
     /// A song loaded (or its transpose changed): retarget every Pitch Guide and Harmony following the song key
@@ -749,6 +790,12 @@ final class AudioRoutingEngine {
 
     private func applySlotParams(_ slot: ChannelFXSlot, to node: AVAudioNode?) {
         guard let node else { return }
+        // AUv3 plugins manage their own state; only bypass is controlled from outside
+        if slot.auv3 != nil {
+            if let effect = node as? AVAudioUnitEffect { effect.bypass = slot.isBypassed }
+            else { (node as? AVAudioUnit)?.auAudioUnit.shouldBypassEffect = slot.isBypassed }
+            return
+        }
         (node as? AVAudioUnitEffect)?.bypass = slot.isBypassed
         switch slot.type {
         case .gain:
@@ -758,8 +805,12 @@ final class AudioRoutingEngine {
             }
         case .eq3Band:
             if let eq = node as? AVAudioUnitEQ { applyEQ(slot.eq, to: eq) }
-        case .reverb, .delay:
-            break
+        case .reverb:
+            ((node as? AVAudioUnitEffect)?.auAudioUnit as? ReverbAudioUnit)?
+                .kernel.applyParams(slot.reverb)
+        case .delay:
+            ((node as? AVAudioUnitEffect)?.auAudioUnit as? DelayAudioUnit)?
+                .kernel.applyParams(slot.delay)
         case .levelRider:
             if let effect = node as? AVAudioUnitEffect,
                let au = effect.auAudioUnit as? LevelRiderAudioUnit {

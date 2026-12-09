@@ -49,7 +49,16 @@ final class Metronome {
             let changed = note.object as AnyObject?
             MainActor.assumeIsolated {
                 guard let self, let engine = self.engine, changed === engine else { return }
-                self.restartAudio()
+                // Stop the stale engine immediately but wait for the new route to settle
+                // before rebuilding — the fallback output (built-in) isn't always ready
+                // the instant the notification fires.
+                self.engine?.stop()
+                self.engine = nil
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard let self, self.isRunning else { return }
+                    self.restartAudio()
+                }
             }
         }
     }
@@ -106,10 +115,14 @@ final class Metronome {
     /// Moves the click to the output chosen in preferences — instantly, even mid-song
     func applyOutput() {
         let route = prefs.metronomeOutput
-        render.outputChannel.store(route.channel, ordering: .relaxed)
-        render.outputStereo.store(route.stereo, ordering: .relaxed)
-        // Built before the interface's extra outputs were open: rebuild wider, same beat
+        let maxChannels = max(2, AVAudioSession.sharedInstance().maximumOutputNumberOfChannels)
         let needed = route.channel + (route.stereo ? 2 : 1)
+        // Fall back to Ch 1-2 when the preferred output exceeds what's available
+        // (e.g. interface disconnected while Ch 3-4 was selected)
+        let effective = needed <= maxChannels ? route : OutputRoute(channel: 0, stereo: true)
+        render.outputChannel.store(effective.channel, ordering: .relaxed)
+        render.outputStereo.store(effective.stereo, ordering: .relaxed)
+        // Built before the interface's extra outputs were open: rebuild wider, same beat
         if engine != nil, needed > engineChannels,
            AVAudioSession.sharedInstance().outputNumberOfChannels >= needed
             || AVAudioSession.sharedInstance().maximumOutputNumberOfChannels >= needed {
