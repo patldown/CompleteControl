@@ -212,7 +212,7 @@ struct ChannelStripView: View {
     /// FX row a drag is hovering over, highlighted as the drop spot
     @State private var fxDropTarget: Int?
     @State private var showingDuplicate = false
-    @State private var snippetDuration = 4
+    @AppStorage("snippetDurationSeconds") private var snippetDuration = 60
     /// Shared by every strip so they flip together and stay lined up side by side
     @AppStorage("routingFXExpanded") private var fxExpanded = false
 
@@ -530,15 +530,16 @@ struct ChannelStripView: View {
         HStack(spacing: 6) {
             switch recorder.state(for: channelID) {
             case .idle:
-                // Duration menu
+                // Duration menu: 30 s … 3 min
                 Menu {
-                    ForEach([2, 4, 8, 16], id: \.self) { sec in
+                    ForEach([30, 60, 120, 180], id: \.self) { sec in
                         Button { snippetDuration = sec } label: {
-                            Label("\(sec) seconds", systemImage: snippetDuration == sec ? "checkmark" : "")
+                            let label = sec < 60 ? "\(sec)s" : "\(sec / 60)m"
+                            Label(label, systemImage: snippetDuration == sec ? "checkmark" : "")
                         }
                     }
                 } label: {
-                    Text("\(snippetDuration)s")
+                    Text(snippetDuration < 60 ? "\(snippetDuration)s" : "\(snippetDuration / 60)m")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .frame(width: 22)
@@ -547,9 +548,9 @@ struct ChannelStripView: View {
                 .disabled(!engine.isRunning)
 
                 Button {
-                    recorder.startRecording(channelID: channelID, duration: Double(snippetDuration))
+                    recorder.startLoopCapture(channelID: channelID, duration: Double(snippetDuration))
                 } label: {
-                    Label("Record", systemImage: "record.circle")
+                    Label("Record", systemImage: "circle.fill")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -568,6 +569,15 @@ struct ChannelStripView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+
+                    if let url = recorder.exportPreFXURL(channelID: channelID) {
+                        ShareLink(item: url, subject: Text("Pre-FX Audio")) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                    }
 
                     Button(role: .destructive) {
                         recorder.clearRecording(channelID: channelID)

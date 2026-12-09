@@ -9,6 +9,7 @@
 import Testing
 import Foundation
 import AVFoundation
+import Synchronization
 @testable import Midi_Set_List
 
 @Suite("Level Rider style")

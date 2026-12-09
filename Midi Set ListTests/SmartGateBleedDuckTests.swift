@@ -24,7 +24,8 @@ struct BleedDuckMigrationTests {
 
     @Test func addsGateRightAfterPitchGuide() throws {
         var slots = [slot(.eq3Band), slot(.pitchGuide, duck: -9), slot(.optoComp), slot(nil), slot(.air), slot(nil)]
-        let moved = try #require(slots.moveBleedDuckToSmartGate())
+        let moveResult = slots.moveBleedDuckToSmartGate()
+        let moved = try #require(moveResult)
         #expect(slots.map(\.type) == [.eq3Band, .pitchGuide, .smartGate, .optoComp, .air, nil])
         #expect(slots[1].pitchGuide.bleedDuck == 0)
         #expect(slots[2].smartGate.bleedDuck)
@@ -35,7 +36,8 @@ struct BleedDuckMigrationTests {
 
     @Test func usesAnEarlierFreeSlotWhenNoLaterOne() throws {
         var slots = [slot(nil), slot(.eq3Band), slot(.optoComp), slot(.air), slot(.warmth), slot(.pitchGuide, duck: -6)]
-        let moved = try #require(slots.moveBleedDuckToSmartGate())
+        let moveResult = slots.moveBleedDuckToSmartGate()
+        let moved = try #require(moveResult)
         #expect(slots.map(\.type) == [.eq3Band, .optoComp, .air, .warmth, .pitchGuide, .smartGate])
         #expect(moved.added == [5])
         #expect(moved.newIndex[5] == 4)
@@ -43,7 +45,8 @@ struct BleedDuckMigrationTests {
 
     @Test func turnsOnAnExistingGate() throws {
         var slots = [slot(.smartGate), slot(.pitchGuide, duck: -6), slot(nil), slot(nil), slot(nil), slot(nil)]
-        let moved = try #require(slots.moveBleedDuckToSmartGate())
+        let moveResult = slots.moveBleedDuckToSmartGate()
+        let moved = try #require(moveResult)
         #expect(slots.map(\.type) == [.smartGate, .pitchGuide, nil, nil, nil, nil])
         #expect(slots[0].smartGate.bleedDuck)
         #expect(slots[0].smartGate.depth == SmartGateParams().depth)   // its own depth is kept
@@ -67,7 +70,8 @@ struct BleedDuckMigrationTests {
     @Test func bypassedPitchGuideGivesBypassedGate() throws {
         var slots = [slot(.pitchGuide, duck: -6), slot(nil), slot(nil), slot(nil), slot(nil), slot(nil)]
         slots[0].isBypassed = true
-        _ = try #require(slots.moveBleedDuckToSmartGate())
+        let bypassResult = slots.moveBleedDuckToSmartGate()
+        _ = try #require(bypassResult)
         #expect(slots[1].type == .smartGate)
         #expect(slots[1].isBypassed)
     }

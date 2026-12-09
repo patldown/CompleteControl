@@ -72,6 +72,8 @@ nonisolated final class InputSelection: Sendable {
     let right = Atomic<Int>(0)
     /// Peak dBFS of the selected input channel, audio thread → main thread
     let levelBits = Atomic<UInt32>(Float(-120).bitPattern)
+    /// This channel's row in ChannelLevelTable (its packer bus); -1 = not published
+    let levelRow = Atomic<Int>(-1)
 }
 
 // MARK: - Channel levels for sidechains
@@ -110,8 +112,6 @@ final class InputPickerAudioUnit: AUAudioUnit {
     )
 
     let selection = InputSelection()
-    /// This channel's row in ChannelLevelTable (its packer bus); -1 = not published
-    let levelRow = Atomic<Int>(-1)
     private let inputScratch = RoutingScratch()
     private let outputScratch = RoutingScratch()
     private var _inputBusses: AUAudioUnitBusArray!
@@ -154,7 +154,7 @@ final class InputPickerAudioUnit: AUAudioUnit {
     }
 
     override var internalRenderBlock: AUInternalRenderBlock {
-        let sel = selection, inBuf = inputScratch, outBuf = outputScratch, row = levelRow
+        let sel = selection, inBuf = inputScratch, outBuf = outputScratch
         return { _, timestamp, frameCount, _, outputData, _, pullInput in
             guard let inList = inBuf.list, let spare = outBuf.list else { return kAudioUnitErr_Uninitialized }
             let frames = Int(frameCount)
@@ -183,7 +183,7 @@ final class InputPickerAudioUnit: AUAudioUnit {
                 for i in 0..<frames { let v = abs(s[i]); if v > peak { peak = v } }
                 let db: Float = peak > 1e-7 ? 20 * log10f(peak) : -120
                 sel.levelBits.store(db.bitPattern, ordering: .relaxed)
-                let r = row.load(ordering: .relaxed)
+                let r = sel.levelRow.load(ordering: .relaxed)
                 if r >= 0, r < ChannelLevelTable.count { ChannelLevelTable.pre[r] = db }
             }
             return noErr

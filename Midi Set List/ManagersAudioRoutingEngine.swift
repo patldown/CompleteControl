@@ -218,6 +218,7 @@ final class AudioRoutingEngine {
             engine = eng
             isRunning = true
             lastError = nil
+            SnippetRecorder.shared.engineDidRebuild()
             sampleRate = session.sampleRate
             actualBufferFrames = Int((session.ioBufferDuration * session.sampleRate).rounded())
             roundTripLatency = session.inputLatency + session.outputLatency + 2 * session.ioBufferDuration
@@ -286,8 +287,13 @@ final class AudioRoutingEngine {
            let free = (0..<OutputPackerAudioUnit.maxChannels).first(where: { !packerBus.values.contains($0) }) {
             packerBus[channel.id] = free
         }
-        (picker.auAudioUnit as? InputPickerAudioUnit)?.levelRow.store(packerBus[channel.id] ?? -1, ordering: .relaxed)
-        var graph = ChannelGraph(picker: picker, inputMixer: inputMixer, fxNodes: [])
+        (picker.auAudioUnit as? InputPickerAudioUnit)?.selection.levelRow.store(packerBus[channel.id] ?? -1, ordering: .relaxed)
+        let loopMixer = AVAudioMixerNode()
+        eng.attach(loopMixer)
+        let outputMixer = AVAudioMixerNode()
+        eng.attach(outputMixer)
+        var graph = ChannelGraph(picker: picker, inputMixer: inputMixer, loopMixer: loopMixer,
+                                 outputMixer: outputMixer, fxNodes: [])
         buildChain(for: channel, into: &graph, in: eng)
         graphs[channel.id] = graph
         updateOutput(of: channel)
@@ -297,7 +303,8 @@ final class AudioRoutingEngine {
     private func buildChain(for channel: AudioChannel, into graph: inout ChannelGraph, in eng: AVAudioEngine) {
         guard let stereo = graphFormat else { return }
         var nodes: [AVAudioNode?] = []
-        var tail: AVAudioNode = graph.inputMixer
+        eng.connect(graph.inputMixer, to: graph.loopMixer, format: stereo)
+        var tail: AVAudioNode = graph.loopMixer
         for slot in channel.slots {
             if let node = makeNode(for: slot) {
                 eng.attach(node)
@@ -309,18 +316,23 @@ final class AudioRoutingEngine {
                 nodes.append(nil)
             }
         }
+        eng.connect(tail, to: graph.outputMixer, format: stereo)
         if let packer, let bus = packerBus[channel.id] {
-            eng.connect(tail, to: packer, fromBus: 0, toBus: AVAudioNodeBus(bus), format: stereo)
+            eng.connect(graph.outputMixer, to: packer, fromBus: 0, toBus: AVAudioNodeBus(bus), format: stereo)
         }
         graph.fxNodes = nodes
     }
 
     private func teardownChain(_ graph: ChannelGraph, in eng: AVAudioEngine) {
         eng.disconnectNodeOutput(graph.inputMixer)
+        eng.disconnectNodeOutput(graph.loopMixer)
+        eng.detach(graph.loopMixer)
         for node in graph.fxNodes.compactMap({ $0 }) {
             eng.disconnectNodeOutput(node)
             eng.detach(node)
         }
+        eng.disconnectNodeOutput(graph.outputMixer)
+        eng.detach(graph.outputMixer)
     }
 
     /// The interface input feeds every channel's picker (one source, many destinations)
@@ -646,6 +658,53 @@ final class AudioRoutingEngine {
         graphs[channel.id]?.inputMixer.volume = channel.isMuted ? 0 : channel.volume
     }
 
+    // MARK: - Snippet Recorder support
+
+    /// Stereo format used inside the FX graph — matches what the recorder should capture.
+    var snippetFormat: AVAudioFormat? { graphFormat }
+
+    /// Installs a tap on the pre-FX gain mixer for a channel. Block runs on the audio thread.
+    func installSnippetTap(on channelID: UUID, format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+        graphs[channelID]?.inputMixer.installTap(onBus: 0, bufferSize: 4096, format: format, block: block)
+    }
+
+    func removeSnippetTap(from channelID: UUID) {
+        graphs[channelID]?.inputMixer.removeTap(onBus: 0)
+    }
+
+    func installOutputTap(on channelID: UUID, format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+        graphs[channelID]?.outputMixer.installTap(onBus: 0, bufferSize: 4096, format: format, block: block)
+    }
+
+    func removeOutputTap(from channelID: UUID) {
+        graphs[channelID]?.outputMixer.removeTap(onBus: 0)
+    }
+
+    /// Attaches a player node to the engine and connects it to the channel's loopMixer bus 1.
+    func attachAndConnectLoopPlayer(_ player: AVAudioPlayerNode, to channelID: UUID) -> Bool {
+        guard let eng = engine,
+              let loopMixer = graphs[channelID]?.loopMixer,
+              let format = graphFormat else { return false }
+        eng.attach(player)
+        eng.connect(player, to: loopMixer, fromBus: 0, toBus: 1, format: format)
+        return true
+    }
+
+    func disconnectLoopPlayer(_ player: AVAudioPlayerNode, from channelID: UUID) {
+        guard let eng = engine else { return }
+        eng.disconnectNodeOutput(player)
+        eng.detach(player)
+    }
+
+    func muteForLoop(channelID: UUID) {
+        graphs[channelID]?.inputMixer.volume = 0
+    }
+
+    func unmuteAfterLoop(channelID: UUID) {
+        guard let channel = store.channels.first(where: { $0.id == channelID }) else { return }
+        graphs[channelID]?.inputMixer.volume = channel.isMuted ? 0 : channel.volume
+    }
+
     // MARK: - Level meters (audio thread → main thread)
 
     /// Pre-FX input level from the interface for this channel (dBFS, -120 when stopped)
@@ -743,6 +802,8 @@ final class AudioRoutingEngine {
 private struct ChannelGraph {
     let picker: AVAudioUnitEffect
     let inputMixer: AVAudioMixerNode
+    let loopMixer: AVAudioMixerNode    // pre-FX injection point for snippet loopback
+    let outputMixer: AVAudioMixerNode  // post-FX tap point for armed-channel recording
     var fxNodes: [AVAudioNode?]
 }
 

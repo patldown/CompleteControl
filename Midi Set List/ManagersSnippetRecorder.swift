@@ -2,8 +2,14 @@
 //  SnippetRecorder.swift
 //  Midi Set List
 //
-//  Records a short pre-FX audio snippet from a channel and loops it indefinitely
-//  so the user can fine-tune FX settings against a repeatable reference signal.
+//  Records pre-FX audio from a channel and loops it indefinitely so the user can
+//  fine-tune FX settings against a repeatable reference signal. When a channel is
+//  armed, it also captures a post-FX copy (via the outputMixer tap) that can be
+//  exported for comparison.
+//
+//  Multi-channel: arming channels groups them — starting a recording on any armed
+//  channel starts all armed channels simultaneously at the same duration.
+//
 //  The captured AVAudioPCMBuffer survives engine restarts; active loopers reconnect
 //  automatically after a channel rebuild.
 //
@@ -64,9 +70,15 @@ final class SnippetRecorder {
     }
 
     private(set) var states: [UUID: State] = [:]
+    /// Which channels are armed for simultaneous recording + post-FX capture
+    private(set) var armedChannels: Set<UUID> = []
 
-    private var buffers: [UUID: AVAudioPCMBuffer] = [:]
+    private var preBuffers: [UUID: AVAudioPCMBuffer] = [:]    // pre-FX (loopable)
+    private var postBuffers: [UUID: AVAudioPCMBuffer] = [:]   // post-FX (export only)
+    private var preFXURLCache: [UUID: URL] = [:]              // one temp file per recording
+    private var postFXURLCache: [UUID: URL] = [:]
     private var captures: [UUID: RecordingCapture] = [:]
+    private var postCaptures: [UUID: RecordingCapture] = [:]
     private var playerNodes: [UUID: AVAudioPlayerNode] = [:]
 
     private let engine = AudioRoutingEngine.shared
@@ -74,54 +86,113 @@ final class SnippetRecorder {
     private init() {}
 
     func state(for id: UUID) -> State { states[id] ?? .idle }
-    func hasRecording(for id: UUID) -> Bool { buffers[id] != nil }
+    func hasRecording(for id: UUID) -> Bool { preBuffers[id] != nil }
+    func hasPostRecording(for id: UUID) -> Bool { postBuffers[id] != nil }
+    func isArmed(_ id: UUID) -> Bool { armedChannels.contains(id) }
+
+    // MARK: - Arm
+
+    func toggleArm(_ id: UUID) {
+        if armedChannels.contains(id) { armedChannels.remove(id) } else { armedChannels.insert(id) }
+    }
+    func arm(_ id: UUID)    { armedChannels.insert(id) }
+    func disarm(_ id: UUID) { armedChannels.remove(id) }
+    func armAll(_ ids: [UUID]) { ids.forEach { armedChannels.insert($0) } }
 
     // MARK: - Recording
 
+    /// Single-channel capture for the soundcheck loop workflow.
+    /// Always records just this channel; ignores arm grouping.
+    func startLoopCapture(channelID: UUID, duration: TimeInterval) {
+        startSingle(channelID, duration: duration)
+    }
+
+    /// Starts recording on `channelID`. If that channel is armed, all other armed
+    /// channels also start simultaneously at the same duration.
     func startRecording(channelID: UUID, duration: TimeInterval) {
+        let ids: Set<UUID> = armedChannels.contains(channelID)
+            ? armedChannels
+            : [channelID]
+        for id in ids { startSingle(id, duration: duration) }
+    }
+
+    /// Starts recording on all currently armed channels simultaneously.
+    func startRecordingAllArmed(duration: TimeInterval) {
+        for id in armedChannels { startSingle(id, duration: duration) }
+    }
+
+    /// Stops all channels that are currently recording.
+    func stopAllRecording() {
+        let active = Array(states.keys.filter {
+            if case .recording = states[$0] ?? .idle { return true }
+            return false
+        })
+        for id in active { finishEarly(id) }
+    }
+
+    func stopRecordingEarly(channelID: UUID) {
+        // Stop the whole armed group if this channel is part of one
+        let ids: Set<UUID> = armedChannels.contains(channelID)
+            ? armedChannels.filter { states[$0].map { if case .recording = $0 { return true }; return false } ?? false }
+            : [channelID]
+        for id in ids { finishEarly(id) }
+    }
+
+    private func startSingle(_ channelID: UUID, duration: TimeInterval) {
         stopAny(channelID: channelID)
         guard engine.isRunning, let format = engine.snippetFormat else { return }
 
-        let capture = RecordingCapture(format: format, duration: duration)
-        captures[channelID] = capture
+        // Pre-FX tap (always)
+        let preCapture = RecordingCapture(format: format, duration: duration)
+        captures[channelID] = preCapture
         states[channelID] = .recording(progress: 0)
-
-        engine.installSnippetTap(on: channelID, format: format) { [weak self, weak capture] tapBuffer, _ in
-            guard let capture else { return }
-            let _ = capture.append(from: tapBuffer) {
-                Task { @MainActor [weak self] in
-                    self?.finishRecording(channelID: channelID, capture: capture)
-                }
+        engine.installSnippetTap(on: channelID, format: format) { [weak self, weak preCapture] tapBuffer, _ in
+            guard let preCapture else { return }
+            let prog = preCapture.append(from: tapBuffer) {
+                Task { @MainActor [weak self] in self?.finishRecording(channelID: channelID) }
             }
-            // Update progress on main actor without blocking the audio thread
-            let p = capture.progress
             Task { @MainActor [weak self] in
                 guard let self, case .recording = self.states[channelID] else { return }
-                self.states[channelID] = .recording(progress: p)
+                self.states[channelID] = .recording(progress: prog)
+            }
+        }
+
+        // Post-FX tap (only when armed)
+        if armedChannels.contains(channelID) {
+            let postCapture = RecordingCapture(format: format, duration: duration)
+            postCaptures[channelID] = postCapture
+            engine.installOutputTap(on: channelID, format: format) { [weak postCapture] tapBuffer, _ in
+                guard let postCapture else { return }
+                let _ = postCapture.append(from: tapBuffer) {}
             }
         }
     }
 
-    func stopRecordingEarly(channelID: UUID) {
+    private func finishEarly(_ channelID: UUID) {
         guard case .recording = states[channelID] else { return }
         engine.removeSnippetTap(from: channelID)
-        if let capture = captures.removeValue(forKey: channelID), capture.buffer.frameLength > 0 {
-            buffers[channelID] = capture.buffer
+        engine.removeOutputTap(from: channelID)
+        if let c = captures.removeValue(forKey: channelID), c.buffer.frameLength > 0 {
+            preBuffers[channelID] = c.buffer
+        }
+        if let c = postCaptures.removeValue(forKey: channelID), c.buffer.frameLength > 0 {
+            postBuffers[channelID] = c.buffer
         }
         states[channelID] = .idle
     }
 
-    private func finishRecording(channelID: UUID, capture: RecordingCapture) {
+    private func finishRecording(channelID: UUID) {
         engine.removeSnippetTap(from: channelID)
-        captures.removeValue(forKey: channelID)
-        buffers[channelID] = capture.buffer
+        engine.removeOutputTap(from: channelID)
+        if let c = captures.removeValue(forKey: channelID) { preBuffers[channelID] = c.buffer }
+        if let c = postCaptures.removeValue(forKey: channelID) { postBuffers[channelID] = c.buffer }
         states[channelID] = .idle
     }
 
     // MARK: - Looping
 
     func startLooping(channelID: UUID) {
-        guard let buffer = buffers[channelID], engine.isRunning else { return }
+        guard let buffer = preBuffers[channelID], engine.isRunning else { return }
         stopAny(channelID: channelID)
         let player = AVAudioPlayerNode()
         guard engine.attachAndConnectLoopPlayer(player, to: channelID) else { return }
@@ -144,28 +215,66 @@ final class SnippetRecorder {
 
     func clearRecording(channelID: UUID) {
         stopAny(channelID: channelID)
-        buffers.removeValue(forKey: channelID)
+        preBuffers.removeValue(forKey: channelID)
+        postBuffers.removeValue(forKey: channelID)
+        preFXURLCache.removeValue(forKey: channelID)
+        postFXURLCache.removeValue(forKey: channelID)
+    }
+
+    // MARK: - File export
+
+    /// Returns (or lazily creates) a temp .wav for the pre-FX recording. Cached so
+    /// repeated calls from SwiftUI renders don't produce duplicate files.
+    func exportPreFXURL(channelID: UUID) -> URL? {
+        if let cached = preFXURLCache[channelID] { return cached }
+        guard let buf = preBuffers[channelID], let url = writeToTemp(buf, name: "pre-fx") else { return nil }
+        preFXURLCache[channelID] = url
+        return url
+    }
+
+    /// Returns (or lazily creates) a temp .wav for the post-FX recording. Cached so
+    /// repeated calls from SwiftUI renders don't produce duplicate files.
+    func exportPostFXURL(channelID: UUID) -> URL? {
+        if let cached = postFXURLCache[channelID] { return cached }
+        guard let buf = postBuffers[channelID], let url = writeToTemp(buf, name: "post-fx") else { return nil }
+        postFXURLCache[channelID] = url
+        return url
+    }
+
+    private func writeToTemp(_ buffer: AVAudioPCMBuffer, name: String) -> URL? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name)-\(UUID().uuidString.prefix(6)).wav")
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: buffer.format.sampleRate,
+            AVNumberOfChannelsKey: buffer.format.channelCount,
+            AVLinearPCMBitDepthKey: 24,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        guard let file = try? AVAudioFile(forWriting: url, settings: settings) else { return nil }
+        try? file.write(from: buffer)
+        return url
     }
 
     // MARK: - Engine rebuild
 
-    /// Called by AudioRoutingEngine after every full engine restart.
-    /// Active loopers reconnect to the new graph; recordings in progress are cancelled.
     func engineDidRebuild() {
-        playerNodes = [:]  // all old AVAudioPlayerNodes are invalid after engine restart
+        playerNodes = [:]
 
-        // Cancel any in-progress recordings
         for id in captures.keys {
+            engine.removeOutputTap(from: id)
             states[id] = .idle
         }
         captures = [:]
+        postCaptures = [:]
 
-        // Reconnect channels that were looping
         let loopingIDs = states.compactMap { id, state -> UUID? in
             if case .looping = state { return id } else { return nil }
         }
         for id in loopingIDs {
-            guard let buffer = buffers[id] else { states[id] = .idle; continue }
+            guard let buffer = preBuffers[id] else { states[id] = .idle; continue }
             let player = AVAudioPlayerNode()
             guard engine.attachAndConnectLoopPlayer(player, to: id) else {
                 states[id] = .idle
@@ -184,7 +293,9 @@ final class SnippetRecorder {
         switch states[channelID] ?? .idle {
         case .recording:
             engine.removeSnippetTap(from: channelID)
+            engine.removeOutputTap(from: channelID)
             captures.removeValue(forKey: channelID)
+            postCaptures.removeValue(forKey: channelID)
             states[channelID] = .idle
         case .looping:
             stopLooping(channelID: channelID)

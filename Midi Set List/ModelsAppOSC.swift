@@ -169,20 +169,24 @@ extension BuiltInFXType {
                 get: { Double($0.eq.highShelfFrequency) }, set: { $0.eq.highShelfFrequency = Float($1) }),
         ]
         case .reverb: [
-            choice("room", "Room", ReverbParams.presetNames, "Reverb type.",
-                   get: { $0.reverb.roomPreset }, set: { $0.reverb.roomPreset = $1 }),
-            num("mix", "Wet/Dry", 0...100, "%", "",
-                get: { Double($0.reverb.wetDryMix) }, set: { $0.reverb.wetDryMix = Float($1) }),
+            num("roomSize", "Room Size", 0...1, "", "0 = tight/short, 1 = very long.",
+                get: { Double($0.reverb.roomSize) }, set: { $0.reverb.roomSize = Float($1) }),
+            num("damping", "Damping", 0...1, "", "0 = bright, 1 = dark (HF absorption).",
+                get: { Double($0.reverb.damping) }, set: { $0.reverb.damping = Float($1) }),
+            num("preDelay", "Pre-Delay", 0...100, "ms", "Onset delay before reverb begins.",
+                get: { Double($0.reverb.preDelayMs) }, set: { $0.reverb.preDelayMs = Float($1) }),
+            num("mix", "Mix", 0...100, "%", "",
+                get: { Double($0.reverb.mix) }, set: { $0.reverb.mix = Float($1) }),
         ]
         case .delay: [
-            num("time", "Time", 0...2, "s", "Delay time in seconds. Tip: 60 ÷ BPM = one beat.",
-                get: { $0.delay.delayTime }, set: { $0.delay.delayTime = $1 }),
-            num("feedback", "Feedback", -100...100, "%", "",
+            num("time", "Time", 1...2000, "ms", "Delay time. Tip: 60000 ÷ BPM = one beat.",
+                get: { Double($0.delay.delayTimeMs) }, set: { $0.delay.delayTimeMs = Float($1) }),
+            num("feedback", "Feedback", 0...95, "%", "How much each echo feeds back.",
                 get: { Double($0.delay.feedback) }, set: { $0.delay.feedback = Float($1) }),
-            num("cutoff", "Low-Pass Cutoff", 10...22_050, "Hz", "Darkens the repeats.",
-                get: { Double($0.delay.lowPassCutoff) }, set: { $0.delay.lowPassCutoff = Float($1) }),
-            num("mix", "Wet/Dry", 0...100, "%", "",
-                get: { Double($0.delay.wetDryMix) }, set: { $0.delay.wetDryMix = Float($1) }),
+            num("highDamp", "High Damp", 0...100, "%", "HF rolloff in feedback path (tape-style).",
+                get: { Double($0.delay.highDamp) }, set: { $0.delay.highDamp = Float($1) }),
+            num("mix", "Mix", 0...100, "%", "",
+                get: { Double($0.delay.mix) }, set: { $0.delay.mix = Float($1) }),
         ]
         case .levelRider: [
             num("inputTrim", "Input Trim", -12...12, "dB", "",
