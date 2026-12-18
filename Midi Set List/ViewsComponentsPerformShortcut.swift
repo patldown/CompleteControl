@@ -2,10 +2,11 @@
 //  PerformShortcut.swift
 //  Midi Set List
 //
-//  On iPad, a Perform button appears in the navigation bar of every screen:
-//    - Tab main screens: icon + title at the leading edge
-//    - Detail/pushed screens: icon only, immediately right of the back button
-//  On iPhone, Perform is always the first tab in the tab bar, so no extra button is needed.
+//  Toolbar items every tab's screens share:
+//    - iPad: a Perform button (icon + title) at the leading edge of each tab's main screen,
+//      and icon-only right of the back button on pushed screens. On iPhone, Perform is
+//      always the first tab, so no extra button is needed.
+//    - The AI Assistant, at the trailing edge of each tab's main screen, when AI is set up.
 //
 
 import SwiftUI
@@ -24,23 +25,74 @@ final class AppNavigation {
     func showPerform() { selectedTab = AppTab.perform }
 }
 
-// MARK: - Button label
+// MARK: - Icon + title label
 
-private struct PerformShortcutLabel: View {
-    @Environment(PerformanceSession.self) private var performance
+/// An icon followed by its title. iOS 26 toolbars draw a Label icon-only whatever its
+/// label style, so buttons that need their words use this instead.
+struct IconTitleLabel: View {
+    let title: String
+    let systemImage: String
+
+    init(_ title: String, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
 
     var body: some View {
-        Label(performance.isPlaying ? "Now Playing" : "Perform",
-              systemImage: performance.isPlaying ? "waveform" : "play.fill")
-            .symbolEffect(.variableColor.iterative, isActive: performance.isPlaying)
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+            Text(title)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
     }
 }
 
-// MARK: - Tab main screens (icon + title)
+// MARK: - Perform button label
+
+private struct PerformShortcutLabel: View {
+    @Environment(PerformanceSession.self) private var performance
+    var showsTitle: Bool
+
+    var body: some View {
+        let title = performance.isPlaying ? "Now Playing" : "Perform"
+        let icon = performance.isPlaying ? "waveform" : "play.fill"
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .symbolEffect(.variableColor.iterative, isActive: performance.isPlaying)
+            if showsTitle { Text(title) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Assistant button
+
+/// Opens the app-wide AI Assistant. Shown only when an AI provider is available.
+struct AssistantToolbarButton: View {
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @State private var showingSheet = false
+
+    var body: some View {
+        Button {
+            showingSheet = true
+        } label: {
+            Label("Assistant", systemImage: "wand.and.stars")
+        }
+        .accessibilityLabel("AI Assistant")
+        .sheet(isPresented: $showingSheet) {
+            AssistantSheet(currentTab: navigation?.selectedTab ?? "")
+        }
+    }
+}
+
+// MARK: - Tab main screens
 
 private struct PerformShortcutToolbar: ViewModifier {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @ObservedObject private var ai = AISettings.shared
 
     func body(content: Content) -> some View {
         content
@@ -50,14 +102,18 @@ private struct PerformShortcutToolbar: ViewModifier {
                         Button {
                             navigation.showPerform()
                         } label: {
-                            PerformShortcutLabel()
-                                .labelStyle(.titleAndIcon)
+                            PerformShortcutLabel(showsTitle: true)
                                 .font(.subheadline.weight(.semibold))
                         }
                         .tint(.green)
                         .accessibilityHint("Opens the Perform tab")
                     }
                     .sharedBackgroundVisibility(.hidden)
+                }
+                if ai.anyAIAvailable {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        AssistantToolbarButton()
+                    }
                 }
             }
     }
@@ -78,8 +134,7 @@ private struct PerformShortcutDetailToolbar: ViewModifier {
                         Button {
                             navigation.showPerform()
                         } label: {
-                            PerformShortcutLabel()
-                                .labelStyle(.iconOnly)
+                            PerformShortcutLabel(showsTitle: false)
                         }
                         .tint(.green)
                         .accessibilityHint("Opens the Perform tab")
@@ -93,8 +148,8 @@ private struct PerformShortcutDetailToolbar: ViewModifier {
 // MARK: - Public API
 
 extension View {
-    /// Adds the iPad Perform button (icon + title) to a tab's main screen.
-    /// Apply to the root view inside each tab's NavigationStack.
+    /// Adds the iPad Perform button (icon + title) and the AI Assistant to a tab's main
+    /// screen. Apply to the root view inside each tab's NavigationStack.
     func performShortcut() -> some View {
         modifier(PerformShortcutToolbar())
     }

@@ -130,7 +130,7 @@ struct SetListDetailView: View {
             if ai.isAvailable(.setListAssistant) {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showingAssistant = true } label: {
-                        Label("Edit with AI", systemImage: "sparkles")
+                        IconTitleLabel("Edit with AI", systemImage: "sparkles")
                             .foregroundStyle(ai.offlineMode ? Color.offlineMode : .accentColor)
                             .offlineModeDot(ai.offlineMode)
                     }

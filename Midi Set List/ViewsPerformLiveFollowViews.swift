@@ -17,22 +17,21 @@ struct LiveFollowButton: View {
         Button {
             showingSheet = true
         } label: {
+            // IconTitleLabel, not Label: iOS 26 toolbars drop a Label's title, and the
+            // band's state needs its words
             switch live.mode {
             case .off:
-                Label("Band", systemImage: "dot.radiowaves.left.and.right")
+                IconTitleLabel("Band", systemImage: "dot.radiowaves.left.and.right")
             case .leading:
-                Label("Leading · \(live.followerNames.count)", systemImage: "dot.radiowaves.left.and.right")
-                    .labelStyle(.titleAndIcon)
+                IconTitleLabel("Leading · \(live.followerNames.count)", systemImage: "dot.radiowaves.left.and.right")
                     .foregroundStyle(.green)
             case .following:
                 if live.isConnected {
-                    Label("Following \(live.leaderName ?? "")", systemImage: "dot.radiowaves.right")
-                        .labelStyle(.titleAndIcon)
+                    IconTitleLabel("Following \(live.leaderName ?? "")", systemImage: "dot.radiowaves.right")
                         .foregroundStyle(.green)
                 } else {
-                    Label(live.leaderName == nil ? "Find a Leader" : "Reconnecting…",
-                          systemImage: "exclamationmark.triangle")
-                        .labelStyle(.titleAndIcon)
+                    IconTitleLabel(live.leaderName == nil ? "Find a Leader" : "Reconnecting…",
+                                   systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
             }

@@ -113,6 +113,10 @@ struct SetListsView: View {
                             showingAddSetList = true
                         }
                         .buttonStyle(.borderedProminent)
+                        Button("Try a Sample Set") {
+                            SampleSetList.create(in: viewContext)
+                        }
+                        .accessibilityHint("Adds three example songs with snapshots, ready to perform")
                     }
                 }
             }

@@ -2,8 +2,8 @@
 //  AssistantButton.swift
 //  Midi Set List
 //
-//  A floating AI assistant button that lives in ContentView's overlay.
-//  Tapping it opens a sheet where the user can type a request. Multi-action
+//  The AI Assistant sheet, opened from the Assistant button in each tab's toolbar
+//  (AssistantToolbarButton). The user types a request; multi-action
 //  requests are detected and split before classifying each sub-request
 //  individually, matching the BulkRequestPlanner pattern used in macro chat.
 //
@@ -11,35 +11,8 @@
 import CoreData
 import SwiftUI
 
-// MARK: - Floating button
-
-struct AssistantButton: View {
-    @State private var showingSheet = false
-    @Environment(AppNavigation.self) private var navigation: AppNavigation?
-    @ObservedObject private var ai = AISettings.shared
-
-    var body: some View {
-        if ai.anyAIAvailable {
-            Button {
-                showingSheet = true
-            } label: {
-                Image(systemName: "wand.and.stars")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(Color.accentColor, in: Circle())
-                    .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("AI Assistant")
-            .sheet(isPresented: $showingSheet) {
-                AssistantSheet(currentTab: navigation?.selectedTab ?? "")
-            }
-        }
-    }
-}
-
 // MARK: - Sheet
+// Opened from AssistantToolbarButton (PerformShortcut.swift) on each tab's main screen.
 
 struct AssistantSheet: View {
     let currentTab: String
