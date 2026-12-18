@@ -14,6 +14,8 @@ struct SetListsView: View {
     
     @ObservedObject private var ai = AISettings.shared
     @State private var showingAddSetList = false
+    /// A set list just created, opened straight away so songs can go in
+    @State private var openedSetList: SetList?
     @State private var showingAssistant = false
     @State private var searchText = ""
     
@@ -97,10 +99,13 @@ struct SetListsView: View {
 
             }
             .sheet(isPresented: $showingAddSetList) {
-                AddSetListView()
+                AddSetListView { openedSetList = $0 }
             }
             .sheet(isPresented: $showingAssistant) {
                 SetListAssistantView(setList: nil)
+            }
+            .navigationDestination(item: $openedSetList) { setList in
+                SetListDetailView(setList: setList)
             }
             .overlay {
                 if setLists.isEmpty {
@@ -114,7 +119,7 @@ struct SetListsView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Try a Sample Set") {
-                            SampleSetList.create(in: viewContext)
+                            openedSetList = SampleSetList.create(in: viewContext)
                         }
                         .accessibilityHint("Adds three example songs with snapshots, ready to perform")
                     }
@@ -143,7 +148,7 @@ struct SetListRowView: View {
                 .font(.headline)
 
             HStack(spacing: 12) {
-                Label("\(songs.count)", systemImage: "music.note")
+                Text(songs.count == 1 ? "1 song" : "\(songs.count) songs")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -151,7 +156,7 @@ struct SetListRowView: View {
                     Text("•")
                         .foregroundStyle(.secondary)
 
-                    Label("\(commandCount)", systemImage: "command")
+                    Text(commandCount == 1 ? "1 command" : "\(commandCount) commands")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

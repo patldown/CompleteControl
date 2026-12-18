@@ -121,7 +121,16 @@ struct SongDetailView: View {
                 }
             }
 
-            ReferenceTrackSection(song: song)
+            // What the song does on stage comes first: its snapshots, then its chart.
+            // Setup that's set once (key, click, clock, reference) follows.
+            if showMIDIFeatures || showOSCFeatures {
+                SongSnapshotsSection(song: song, selected: $selectedSnapshot,
+                                     footerOverride: isSelectMode ? "Select commands for batch operations." : nil) {
+                    snapshotSectionContent
+                }
+            }
+
+            SongChartsSection(song: song) { showingLyricsPerformance = true }
 
             keySection
 
@@ -131,15 +140,9 @@ struct SongDetailView: View {
                 midiClockSection
             }
 
-            SongChartsSection(song: song) { showingLyricsPerformance = true }
-
-            if showMIDIFeatures || showOSCFeatures {
-                SongSnapshotsSection(song: song, selected: $selectedSnapshot,
-                                     footerOverride: isSelectMode ? "Select commands for batch operations." : nil) {
-                    snapshotSectionContent
-                }
-            }
+            ReferenceTrackSection(song: song)
         }
+        .readableListWidth()
         .navigationTitle(song.name)
         .navigationBarTitleDisplayMode(.inline)
         .performShortcutDetail()
@@ -412,7 +415,7 @@ struct SongDetailView: View {
         } header: {
             Text("Key & Capo")
         } footer: {
-            Text("Transpose moves the chords in the lyrics without changing the saved lyrics. With the capo keeping the original key, transposing down gives easier shapes and moves the capo up, so the audience hears the same key.")
+            Text("Transpose changes the chords shown, not the saved chart. With a capo keeping the key, it gives easier shapes in the same key.")
         }
     }
 
@@ -604,7 +607,7 @@ struct SongDetailView: View {
             ))
         } footer: {
             let plural = song.beatsPerBar == 1 ? "" : "s"
-            Text("Starts the metronome at the song's BPM when it loads in Perform, \(song.beatsPerBar) click\(plural) a bar with beat 1 accented. Each person chooses in Settings whether it plays and whether it just counts in.")
+            Text("Starts the click at the song's BPM when it loads in Perform, \(song.beatsPerBar) beat\(plural) a bar. Settings chooses whether it plays or just counts in.")
         }
     }
 

@@ -32,6 +32,44 @@ struct SetListDetailView: View {
         let commandCount = songs.reduce(0) { $0 + $1.commands.count }
 
         return List {
+            Section {
+                ForEach(Array(setList.songs.enumerated()), id: \.element.id) { index, song in
+                    Button {
+                        selectedSong = song
+                    } label: {
+                        SetListSongRowView(song: song, index: index)
+                    }
+                    .tint(.primary)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if midiManager.isInitialized && !midiManager.connectedDevices.isEmpty {
+                            Button {
+                                Task {
+                                    await sendSong(song)
+                                }
+                            } label: {
+                                Label("Send", systemImage: "paperplane.fill")
+                            }
+                            .tint(.green)
+                        }
+                    }
+                }
+                .onDelete(perform: removeSongs)
+                .onMove(perform: moveSongs)
+                
+                Button {
+                    showingAddSongs = true
+                } label: {
+                    Label("Add Songs", systemImage: "plus.circle.fill")
+                }
+            } header: {
+                Text("Songs")
+            } footer: {
+                if setList.songs.isEmpty {
+                    Text("Add songs to this set list to get started.")
+                } else {
+                    Text("Tap a song to open it. Tap Edit to reorder or remove songs.")
+                }
+            }
             Section("Information") {
                 LabeledContent("Name") {
                     TextField("Set List Name", text: Binding(
@@ -72,48 +110,15 @@ struct SetListDetailView: View {
                 }
             }
 
-            Section {
-                ForEach(Array(setList.songs.enumerated()), id: \.element.id) { index, song in
-                    Button {
-                        selectedSong = song
-                    } label: {
-                        SetListSongRowView(song: song, index: index)
-                    }
-                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        if midiManager.isInitialized && !midiManager.connectedDevices.isEmpty {
-                            Button {
-                                Task {
-                                    await sendSong(song)
-                                }
-                            } label: {
-                                Label("Send", systemImage: "paperplane.fill")
-                            }
-                            .tint(.green)
-                        }
-                    }
-                }
-                .onDelete(perform: removeSongs)
-                .onMove(perform: moveSongs)
-                
-                Button {
-                    showingAddSongs = true
-                } label: {
-                    Label("Add Songs", systemImage: "plus.circle.fill")
-                }
-            } header: {
-                Text("Songs")
-            } footer: {
-                if setList.songs.isEmpty {
-                    Text("Add songs to this set list to get started.")
-                } else {
-                    Text("Tap a song to view its MIDI commands. Long press to reorder.")
-                }
-            }
         }
+        .readableListWidth()
         .navigationTitle(setList.name)
         .navigationBarTitleDisplayMode(.inline)
-        .performShortcutDetail()
         .toolbar {
+            // Play this set, straight into Perform
+            ToolbarItem(placement: .topBarLeading) {
+                PlaySetButton(setList: setList)
+            }
             ToolbarItem(placement: .primaryAction) {
                 EditButton()
             }
@@ -150,6 +155,8 @@ struct SetListDetailView: View {
             NavigationStack {
                 SongDetailView(song: song, isInSheet: true)
             }
+            // The song editor is a full page of sections; a form sheet is too cramped on iPad
+            .presentationSizing(.page)
         }
         .onChange(of: setList.name)  { _, _ in setList.dateModified = Date(); try? viewContext.save() }
         .onChange(of: setList.notes) { _, _ in setList.dateModified = Date(); try? viewContext.save() }
@@ -226,21 +233,7 @@ struct SetListSongRowView: View {
                         .foregroundStyle(.secondary)
                 }
                 
-                HStack {
-                    Label("\(song.commands.count)", systemImage: "command")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    
-                    if !song.commands.isEmpty {
-                        Text("•")
-                            .foregroundStyle(.tertiary)
-                        
-                        Text(song.sortedCommands.first?.displayDescription ?? "")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
+                SongSummaryLine(song: song)
             }
             
             Spacer()
@@ -322,12 +315,7 @@ struct AddSongsToSetListView: View {
                                                 .foregroundStyle(.secondary)
                                         }
                                         
-                                        // Show command count
-                                        if song.commands.count > 0 {
-                                            Text("\(song.commands.count) commands")
-                                                .font(.caption)
-                                                .foregroundStyle(.tertiary)
-                                        }
+                                        SongSummaryLine(song: song)
                                     }
                                     
                                     Spacer()
@@ -343,6 +331,7 @@ struct AddSongsToSetListView: View {
                                     }
                                 }
                             }
+                            .tint(.primary)   // names read as names, not links
                         }
                     }
                 }

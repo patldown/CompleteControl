@@ -185,9 +185,6 @@ struct SongsLibraryView: View {
 struct SongRowView: View {
     let song: Song
 
-    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
-    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
-
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(song.name)
@@ -209,38 +206,43 @@ struct SongRowView: View {
                 }
             }
 
-            HStack(spacing: 4) {
-                if showMIDIFeatures || showOSCFeatures {
-                    Label("\(song.commands.count)", systemImage: "list.bullet")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-
-                    if !song.commands.isEmpty, let first = song.sortedCommands.first {
-                        Text("·").foregroundStyle(.tertiary).font(.caption)
-                        Text(first.displayDescription)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
-
-                if let bpm = song.bpm {
-                    Text("·").foregroundStyle(.tertiary).font(.caption)
-                    Text("\(bpm) BPM")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-
-                if let key = song.currentKey {
-                    Text("·").foregroundStyle(.tertiary).font(.caption)
-                    Text(key.displayName)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
+            SongSummaryLine(song: song)
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// One line of a song's essentials, spelled out: "120 BPM · G Major · 4 snapshots".
+/// Shared by the song library and set list rows so they read the same.
+struct SongSummaryLine: View {
+    @ObservedObject var song: Song
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+
+    private var parts: [String] {
+        var parts: [String] = []
+        if let bpm = song.bpm { parts.append("\(bpm) BPM") }
+        if let key = song.currentKey { parts.append(key.displayName) }
+        if showMIDIFeatures || showOSCFeatures {
+            let count = song.commands.count
+            if count == 0 {
+                parts.append("No commands")
+            } else if song.snapshotCount > 1 {
+                parts.append("\(song.snapshotCount) snapshots")
+            } else {
+                parts.append(count == 1 ? "1 command" : "\(count) commands")
+            }
+        }
+        return parts
+    }
+
+    var body: some View {
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 }
 

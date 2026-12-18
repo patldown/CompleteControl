@@ -9,6 +9,7 @@
 //    - The AI Assistant, at the trailing edge of each tab's main screen, when AI is set up.
 //
 
+import CoreData
 import SwiftUI
 
 /// Tab identifiers, matching the values the TabView uses
@@ -64,6 +65,51 @@ private struct PerformShortcutLabel: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Play a set list
+
+/// On a set list's screen: plays that set and opens Perform in one tap. While it's the set
+/// playing, it reads Now Playing and just opens Perform; replacing another set asks first.
+struct PlaySetButton: View {
+    @ObservedObject var setList: SetList
+    @Environment(PerformanceSession.self) private var performance
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @State private var confirmingSwitch = false
+
+    private var isThisSetPlaying: Bool {
+        performance.isPlaying && performance.setList?.objectID == setList.objectID
+    }
+
+    var body: some View {
+        Button {
+            if isThisSetPlaying {
+                navigation?.showPerform()
+            } else if performance.isPlaying {
+                confirmingSwitch = true
+            } else {
+                play()
+            }
+        } label: {
+            IconTitleLabel(isThisSetPlaying ? "Now Playing" : "Play Set",
+                           systemImage: isThisSetPlaying ? "waveform" : "play.fill")
+                .font(.subheadline.weight(.semibold))
+        }
+        .tint(.green)
+        .disabled(setList.songs.isEmpty)
+        .accessibilityHint("Plays this set list in Perform")
+        .confirmationDialog("Play \(setList.name) instead?", isPresented: $confirmingSwitch,
+                            titleVisibility: .visible) {
+            Button("Play \(setList.name)") { play() }
+        } message: {
+            Text("\(performance.setList?.name ?? "Another set") is playing. It will stop.")
+        }
+    }
+
+    private func play() {
+        performance.play(setList)
+        navigation?.showPerform()
     }
 }
 
