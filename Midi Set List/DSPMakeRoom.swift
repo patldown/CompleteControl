@@ -42,14 +42,14 @@ nonisolated enum MakeRoomBands {
     static let labels = ["125", "250", "500", "1k", "2k", "4k", "8k"]
 
     /// RBJ band-pass (0 dB peak) coefficients, b0, b2 (b1 = 0), a1, a2, for each band
-    static func coefficients(sampleRate sr: Double, into c: UnsafeMutablePointer<Double>) {
+    static func coefficients(sampleRate sr: Double, into c: UnsafeMutablePointer<Float>) {
         for b in 0..<count {
             let f = min(centres[b], sr * 0.45)
             let w = 2 * Double.pi * f / sr, alpha = sin(w) / (2 * q), a0 = 1 + alpha
-            c[b * 4 + 0] = alpha / a0
-            c[b * 4 + 1] = -alpha / a0
-            c[b * 4 + 2] = -2 * cos(w) / a0
-            c[b * 4 + 3] = (1 - alpha) / a0
+            c[b * 4 + 0] = Float(alpha / a0)
+            c[b * 4 + 1] = Float(-alpha / a0)
+            c[b * 4 + 2] = Float(-2 * cos(w) / a0)
+            c[b * 4 + 3] = Float((1 - alpha) / a0)
         }
     }
 }
@@ -83,7 +83,7 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
 
     static let maxKeys = 4
     private static let maxChannels = 2
-    private static let block = 32              // samples between dip decisions
+    private static let block = 128             // samples between dip decisions
 
     // MARK: Parameters (main thread → audio thread)
     // Plain aligned 32/64-bit words: stores don't tear, same as the routing AUs' tables
@@ -98,14 +98,14 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
     /// The dip in band `b` right now, dB ≥ 0
     func cutDB(band b: Int) -> Float { cuts[b] }
 
-    // MARK: Audio thread state
-    private let coeffs = UnsafeMutablePointer<Double>.allocate(capacity: MakeRoomBands.count * 4)
-    private let state = UnsafeMutablePointer<Double>.allocate(capacity: maxChannels * MakeRoomBands.count * 2)
-    private let env = UnsafeMutablePointer<Double>.allocate(capacity: MakeRoomBands.count)
-    private let gain = UnsafeMutablePointer<Double>.allocate(capacity: MakeRoomBands.count)     // linear, 1 = no dip
-    private let target = UnsafeMutablePointer<Double>.allocate(capacity: MakeRoomBands.count)
-    private let power = UnsafeMutablePointer<Double>.allocate(capacity: MakeRoomBands.count)
-    private var envAttack = 0.0, envRelease = 0.0, dipIn = 0.0, dipOut = 0.0
+    // MARK: Audio thread state (Float: halves cache footprint, enables NEON float32 SIMD)
+    private let coeffs = UnsafeMutablePointer<Float>.allocate(capacity: MakeRoomBands.count * 4)
+    private let state = UnsafeMutablePointer<Float>.allocate(capacity: maxChannels * MakeRoomBands.count * 2)
+    private let env = UnsafeMutablePointer<Float>.allocate(capacity: MakeRoomBands.count)
+    private let gain = UnsafeMutablePointer<Float>.allocate(capacity: MakeRoomBands.count)     // linear, 1 = no dip
+    private let target = UnsafeMutablePointer<Float>.allocate(capacity: MakeRoomBands.count)
+    private let power = UnsafeMutablePointer<Float>.allocate(capacity: MakeRoomBands.count)
+    private var envAttack: Float = 0, envRelease: Float = 0, dipIn: Float = 0, dipOut: Float = 0
     private var blockLeft = 0
 
     init() {
@@ -134,10 +134,10 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
         env.update(repeating: 0, count: MakeRoomBands.count)
         gain.update(repeating: 1, count: MakeRoomBands.count)
         target.update(repeating: 1, count: MakeRoomBands.count)
-        envAttack = 1 - exp(-1 / (sr * 0.005))
-        envRelease = 1 - exp(-1 / (sr * 0.120))
-        dipIn = 1 - exp(-1 / (sr * 0.010))
-        dipOut = 1 - exp(-1 / (sr * 0.150))
+        envAttack  = Float(1 - exp(-1 / (sr * 0.005)))
+        envRelease = Float(1 - exp(-1 / (sr * 0.120)))
+        dipIn      = Float(1 - exp(-1 / (sr * 0.010)))
+        dipOut     = Float(1 - exp(-1 / (sr * 0.150)))
         blockLeft = 0
     }
 
@@ -183,7 +183,7 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
             power.update(repeating: 0, count: n)
             for ch in 0..<channels {
                 guard let d = ptr[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
-                let x = Double(d[i])
+                let x = d[i]
                 var y = x
                 for b in 0..<n {
                     let s = (ch * n + b) * 2
@@ -193,7 +193,7 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
                     y += (gain[b] - 1) * out
                     power[b] = max(power[b], out * out)
                 }
-                d[i] = Float(y)
+                d[i] = y
             }
             for b in 0..<n {
                 let p = power[b]
@@ -202,7 +202,7 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
             }
         }
         for b in 0..<n {
-            cuts[b] = Float(-20 * log10(max(1e-6, gain[b])))
+            cuts[b] = -20 * log10(max(Float(1e-6), gain[b]))
         }
     }
 
@@ -210,8 +210,7 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
     private func decide(maxCut: Float) {
         let n = MakeRoomBands.count
         for b in 0..<n {
-            // Same follower as Tone uses for Make Room, so the two levels compare directly
-            let ownDB: Float = env[b] > 1e-12 ? Float(10 * log10(env[b])) : -120
+            let ownDB: Float = env[b] > Float(1e-12) ? 10 * log10(env[b]) : -120
             var cut: Float = 0
             for k in 0..<Self.maxKeys {
                 let slot = keySlots[k]
@@ -221,7 +220,7 @@ nonisolated final class MakeRoomKernel: @unchecked Sendable {
                 cut = max(cut, Self.wantedCut(keyDB: KeyBandTable.level(key: slot, band: b),
                                               ownDB: ownDB, weight: w, maxCut: maxCut))
             }
-            target[b] = pow(10, Double(-cut) / 20)
+            target[b] = pow(10, -cut / 20)
         }
     }
 }

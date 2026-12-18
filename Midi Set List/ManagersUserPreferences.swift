@@ -66,6 +66,9 @@ final class UserPreferences: ObservableObject {
         static let metronomeOutputBus = "metronomeOutputBus"
         static let metronomeOutputMono = "metronomeOutputMono"
         static let metronomeMonoChannel = "metronomeMonoChannel"
+        static let appleMusicOutputBus = "appleMusicOutputBus"
+        static let appleMusicOutputMono = "appleMusicOutputMono"
+        static let appleMusicMonoChannel = "appleMusicMonoChannel"
     }
 
     static let scrollSpeedRange: ClosedRange<Double> = 5...100
@@ -157,6 +160,33 @@ final class UserPreferences: ObservableObject {
         }
     }
 
+    @Published var appleMusicOutputBus: Int {
+        didSet { store(appleMusicOutputBus, Key.appleMusicOutputBus) }
+    }
+    @Published var appleMusicOutputMono: Bool {
+        didSet { store(appleMusicOutputMono, Key.appleMusicOutputMono) }
+    }
+    @Published var appleMusicMonoChannel: Int {
+        didSet { store(appleMusicMonoChannel, Key.appleMusicMonoChannel) }
+    }
+
+    /// The Apple Music output as a route: a stereo pair or one output
+    var appleMusicOutput: OutputRoute {
+        get {
+            appleMusicOutputMono ? OutputRoute(channel: appleMusicMonoChannel, stereo: false)
+                                 : OutputRoute(channel: appleMusicOutputBus * 2, stereo: true)
+        }
+        set {
+            if newValue.stereo {
+                appleMusicOutputMono = false
+                appleMusicOutputBus = newValue.channel / 2
+            } else {
+                appleMusicOutputMono = true
+                appleMusicMonoChannel = newValue.channel
+            }
+        }
+    }
+
     /// Views picked on Perform while the override is on: kept for this visit only, so the
     /// per-song memory stays exactly as it was
     @Published private var visitChartModes: [UUID: PerformChartMode] = [:]
@@ -181,6 +211,9 @@ final class UserPreferences: ObservableObject {
         metronomeOutputBus = 0
         metronomeOutputMono = false
         metronomeMonoChannel = 0
+        appleMusicOutputBus = 0
+        appleMusicOutputMono = false
+        appleMusicMonoChannel = 0
         load()
 
         cancellable = NotificationCenter.default
@@ -307,6 +340,15 @@ final class UserPreferences: ObservableObject {
         }
         if let channel = (value(Key.metronomeMonoChannel) as? NSNumber)?.intValue {
             metronomeMonoChannel = max(0, channel)
+        }
+        if let bus = (value(Key.appleMusicOutputBus) as? NSNumber)?.intValue {
+            appleMusicOutputBus = max(0, bus)
+        }
+        if let mono = (value(Key.appleMusicOutputMono) as? NSNumber)?.boolValue {
+            appleMusicOutputMono = mono
+        }
+        if let channel = (value(Key.appleMusicMonoChannel) as? NSNumber)?.intValue {
+            appleMusicMonoChannel = max(0, channel)
         }
     }
 

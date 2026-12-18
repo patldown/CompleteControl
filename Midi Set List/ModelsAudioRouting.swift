@@ -15,13 +15,15 @@ import Foundation
 
 enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
     case gain, eq3Band, reverb, delay, levelRider, optoComp, fetComp, feedbackNotch, pitchGuide, microDetune, harmony,
-         piezoBody, tone, warmth, air, punch, smartGate, makeRoom
+         piezoBody, tone, warmth, air, punch, smartGate, makeRoom,
+         screamer, bossDistOne, vermin, horseman,
+         ampModel
 
-    // reverb and delay kept in enum for JSON backward-compat but are no longer available;
-    // the load() migration clears any saved slots of these types.
     static var allCases: [BuiltInFXType] {
-        [.tone, .gain, .eq3Band, .makeRoom, .smartGate, .levelRider, .optoComp, .fetComp, .punch, .warmth, .air,
-         .feedbackNotch, .pitchGuide, .harmony, .microDetune, .piezoBody]
+        [.tone, .gain, .eq3Band, .reverb, .delay, .makeRoom, .smartGate, .levelRider,
+         .optoComp, .fetComp, .punch, .warmth, .air,
+         .feedbackNotch, .pitchGuide, .harmony, .microDetune, .piezoBody,
+         .screamer, .bossDistOne, .vermin, .horseman, .ampModel]
     }
 
     var id: String { rawValue }
@@ -46,6 +48,11 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
         case .punch:      "Punch (transient shaper)"
         case .smartGate:  "Smart Gate"
         case .makeRoom:   "Make Room (unmask)"
+        case .screamer:    "The Screamer (Overdrive)"
+        case .bossDistOne: "The Boss Dist-One (Distortion)"
+        case .vermin:      "The Vermin (Distortion)"
+        case .horseman:    "The Horseman (Overdrive)"
+        case .ampModel:    "Amp + Cabinet"
         }
     }
 
@@ -69,6 +76,54 @@ enum BuiltInFXType: String, Codable, CaseIterable, Identifiable {
         case .punch:      "burst"
         case .smartGate:  "door.left.hand.closed"
         case .makeRoom:   "rectangle.split.2x1"
+        case .screamer:    "dial.max"
+        case .bossDistOne: "bolt.slash"
+        case .vermin:      "ant"
+        case .horseman:    "sparkles"
+        case .ampModel:    "hifispeaker"
+        }
+    }
+}
+
+// MARK: - AUv3 slot identity
+
+/// Identifies a third-party AUv3 effect plugin loaded into a channel FX slot.
+/// The three component codes are the stable cross-device identity; name is stored for display
+/// even when the plugin is not installed on the current device.
+struct AUv3SlotIdentity: Codable, Equatable {
+    var componentType: UInt32
+    var componentSubType: UInt32
+    var componentManufacturer: UInt32
+    var name: String
+}
+
+// MARK: - BPM subdivision (shared by Delay and Reverb pre-delay sync)
+
+enum BPMSubdivision: String, Codable, CaseIterable, Identifiable {
+    case half, quarter, dottedEighth, eighth, sixteenth, thirtysecond
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .half:         return "1/2"
+        case .quarter:      return "1/4"
+        case .dottedEighth: return "3/16"
+        case .eighth:       return "1/8"
+        case .sixteenth:    return "1/16"
+        case .thirtysecond: return "1/32"
+        }
+    }
+
+    func milliseconds(bpm: Double) -> Float {
+        let beat = 60_000.0 / bpm
+        switch self {
+        case .half:         return Float(beat * 2.0)
+        case .quarter:      return Float(beat)
+        case .dottedEighth: return Float(beat * 0.75)
+        case .eighth:       return Float(beat * 0.5)
+        case .sixteenth:    return Float(beat * 0.25)
+        case .thirtysecond: return Float(beat * 0.125)
         }
     }
 }
@@ -91,16 +146,95 @@ struct EQ3BandParams: Codable, Equatable {
 }
 
 struct ReverbParams: Codable, Equatable {
-    /// AVAudioUnitReverbPreset rawValue. 0=smallRoom … 12=largeHall2
-    var roomPreset: Int = 1
-    var wetDryMix: Float = 30      // %, 0 – 100
+    var roomSize: Float = 0.5       // 0 – 1: room decay (0 = tight, 1 = very long)
+    var damping: Float = 0.5        // 0 – 1: HF absorption (0 = bright, 1 = dark)
+    var preDelayMs: Float = 10      // ms, 0 – 100 (manual value; ignored when preDelaySync is on)
+    var mix: Float = 25             // %, 0 – 100
+    var preDelaySync: Bool = false
+    var preDelaySubdivision: BPMSubdivision = .sixteenth
 }
 
 struct DelayParams: Codable, Equatable {
-    var delayTime: Double = 0.25      // seconds, 0 – 2
-    var feedback: Float = 50          // %, -100 – 100
-    var lowPassCutoff: Float = 15_000 // Hz
-    var wetDryMix: Float = 30         // %, 0 – 100
+    var delayTimeMs: Float = 250    // ms, 1 – 2000 (manual value; ignored when bpmSync is on)
+    var feedback: Float = 35        // %, 0 – 95
+    var highDamp: Float = 30        // %, 0 – 100 (HF rolloff in feedback path)
+    var mix: Float = 30             // %, 0 – 100
+    var pingPong: Bool = false
+    var bpmSync: Bool = false
+    var bpmSubdivision: BPMSubdivision = .quarter
+    var ducking: Bool = false   // attenuate wet signal while input is present; tails open up in gaps
+}
+
+// MARK: - Reverb / Delay Codable migration (decodeIfPresent for new fields)
+
+extension ReverbParams {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        roomSize            = try c.decodeIfPresent(Float.self,           forKey: .roomSize)            ?? 0.5
+        damping             = try c.decodeIfPresent(Float.self,           forKey: .damping)             ?? 0.5
+        preDelayMs          = try c.decodeIfPresent(Float.self,           forKey: .preDelayMs)          ?? 10
+        mix                 = try c.decodeIfPresent(Float.self,           forKey: .mix)                 ?? 25
+        preDelaySync        = try c.decodeIfPresent(Bool.self,            forKey: .preDelaySync)        ?? false
+        preDelaySubdivision = try c.decodeIfPresent(BPMSubdivision.self,  forKey: .preDelaySubdivision) ?? .sixteenth
+    }
+}
+
+extension DelayParams {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        delayTimeMs    = try c.decodeIfPresent(Float.self,           forKey: .delayTimeMs)    ?? 250
+        feedback       = try c.decodeIfPresent(Float.self,           forKey: .feedback)       ?? 35
+        highDamp       = try c.decodeIfPresent(Float.self,           forKey: .highDamp)       ?? 30
+        mix            = try c.decodeIfPresent(Float.self,           forKey: .mix)            ?? 30
+        pingPong       = try c.decodeIfPresent(Bool.self,            forKey: .pingPong)       ?? false
+        bpmSync        = try c.decodeIfPresent(Bool.self,            forKey: .bpmSync)        ?? false
+        bpmSubdivision = try c.decodeIfPresent(BPMSubdivision.self,  forKey: .bpmSubdivision) ?? .quarter
+        ducking        = try c.decodeIfPresent(Bool.self,            forKey: .ducking)        ?? false
+    }
+}
+
+// MARK: - Reverb / Delay presets
+
+extension ReverbParams {
+    struct Preset: Identifiable {
+        let id: String
+        let name: String
+        let params: ReverbParams
+    }
+
+    static let presets: [Preset] = [
+        Preset(id: "ambience",  name: "Ambience",    params: .init(roomSize: 0.20, damping: 0.60, preDelayMs:  3, mix: 15)),
+        Preset(id: "smallRoom", name: "Small Room",  params: .init(roomSize: 0.28, damping: 0.45, preDelayMs:  5, mix: 20)),
+        Preset(id: "medRoom",   name: "Medium Room", params: .init(roomSize: 0.48, damping: 0.50, preDelayMs: 10, mix: 25)),
+        Preset(id: "largeRoom", name: "Large Room",  params: .init(roomSize: 0.65, damping: 0.45, preDelayMs: 15, mix: 28)),
+        Preset(id: "chamber",   name: "Chamber",     params: .init(roomSize: 0.70, damping: 0.55, preDelayMs: 18, mix: 28)),
+        Preset(id: "hall",      name: "Hall",        params: .init(roomSize: 0.82, damping: 0.30, preDelayMs: 25, mix: 30)),
+        Preset(id: "cathedral", name: "Cathedral",   params: .init(roomSize: 0.95, damping: 0.20, preDelayMs: 40, mix: 35)),
+        Preset(id: "plate",     name: "Plate",       params: .init(roomSize: 0.60, damping: 0.70, preDelayMs:  0, mix: 25)),
+        Preset(id: "spring",    name: "Spring",      params: .init(roomSize: 0.50, damping: 0.80, preDelayMs:  0, mix: 30)),
+    ]
+
+    /// The matching preset name, or nil when params have been customised
+    var presetName: String? { ReverbParams.presets.first { $0.params == self }?.name }
+}
+
+extension DelayParams {
+    struct Preset: Identifiable {
+        let id: String
+        let name: String
+        let params: DelayParams
+    }
+
+    static let presets: [Preset] = [
+        Preset(id: "slap",      name: "Slap",       params: .init(delayTimeMs:  80, feedback:  0, highDamp: 20, mix: 25)),
+        Preset(id: "echo",      name: "Echo",        params: .init(delayTimeMs: 375, feedback: 35, highDamp: 30, mix: 30)),
+        Preset(id: "tapeEcho",  name: "Tape Echo",   params: .init(delayTimeMs: 300, feedback: 50, highDamp: 70, mix: 28)),
+        Preset(id: "pingPong",  name: "Ping-Pong",   params: .init(delayTimeMs: 250, feedback: 45, highDamp: 25, mix: 30, pingPong: true)),
+        Preset(id: "longDecay", name: "Long Decay",  params: .init(delayTimeMs: 500, feedback: 65, highDamp: 50, mix: 25)),
+    ]
+
+    /// The matching preset name, or nil when params have been customised
+    var presetName: String? { DelayParams.presets.first { $0.params == self }?.name }
 }
 
 // MARK: - Level Rider parameters
@@ -467,6 +601,148 @@ struct MakeRoomParams: Codable, Equatable {
         case .snare:          return [0.0, 0.6, 0.5, 0.2, 0.3, 0.6, 0.4]
         case .drumKit:        return [0.8, 0.5, 0.3, 0.2, 0.3, 0.5, 0.5]
         }
+    }
+}
+
+// MARK: - Amp model parameters
+
+enum AmpType: String, Codable, CaseIterable, Identifiable {
+    case fenderClean, marshallCrunch, ampegBass, mesaHighGain
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .fenderClean:    "Fender Clean (Deluxe/Twin)"
+        case .marshallCrunch: "Marshall Crunch (JCM800)"
+        case .ampegBass:      "Ampeg Bass (SVT)"
+        case .mesaHighGain:   "Mesa High Gain (Rectifier)"
+        }
+    }
+    var shortName: String {
+        switch self {
+        case .fenderClean:    "Fender Clean"
+        case .marshallCrunch: "Marshall Crunch"
+        case .ampegBass:      "Ampeg Bass"
+        case .mesaHighGain:   "Mesa High Gain"
+        }
+    }
+}
+
+enum CabinetType: String, Codable, CaseIterable, Identifiable {
+    case jensen1x12      // Fender 1×12 Jensen P12Q
+    case greenback212    // Celestion Greenback 2×12
+    case vintage30_412   // Celestion Vintage 30 4×12
+    case ampeg810        // Ampeg 8×10 SVT
+    case flat            // No cabinet simulation
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .jensen1x12:    "Jensen 1×12 (Fender)"
+        case .greenback212:  "Greenback 2×12 (Marshall)"
+        case .vintage30_412: "Vintage 30 4×12 (Mesa)"
+        case .ampeg810:      "Ampeg 8×10 (Bass)"
+        case .flat:          "Flat (No Cabinet)"
+        }
+    }
+    var shortName: String {
+        switch self {
+        case .jensen1x12:    "Jensen 1×12"
+        case .greenback212:  "Greenback 2×12"
+        case .vintage30_412: "V30 4×12"
+        case .ampeg810:      "Ampeg 8×10"
+        case .flat:          "No Cab"
+        }
+    }
+}
+
+struct AmpModelParams: Codable, Equatable {
+    var amp:      AmpType     = .fenderClean
+    var cabinet:  CabinetType = .jensen1x12
+    var gain:     Float = 40    // %, 0...100
+    var bass:     Float = 50    // %, 0...100
+    var mid:      Float = 50    // %, 0...100
+    var treble:   Float = 50    // %, 0...100
+    var presence: Float = 50    // %, 0...100
+    var volume:   Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        amp      = (try? c.decodeIfPresent(AmpType.self,     forKey: .amp))     ?? .fenderClean
+        cabinet  = (try? c.decodeIfPresent(CabinetType.self, forKey: .cabinet)) ?? .jensen1x12
+        gain     = try c.decodeIfPresent(Float.self, forKey: .gain)     ?? 40
+        bass     = try c.decodeIfPresent(Float.self, forKey: .bass)     ?? 50
+        mid      = try c.decodeIfPresent(Float.self, forKey: .mid)      ?? 50
+        treble   = try c.decodeIfPresent(Float.self, forKey: .treble)   ?? 50
+        presence = try c.decodeIfPresent(Float.self, forKey: .presence) ?? 50
+        volume   = try c.decodeIfPresent(Float.self, forKey: .volume)   ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
+    }
+}
+
+// MARK: - Guitar drive pedal parameters
+
+struct ScreamerParams: Codable, Equatable {
+    var drive:    Float = 50    // %, 0...100
+    var tone:     Float = 50    // %, 0...100 — 700 Hz (warm) → 7 kHz (bright)
+    var level:    Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        drive    = try c.decodeIfPresent(Float.self, forKey: .drive)    ?? 50
+        tone     = try c.decodeIfPresent(Float.self, forKey: .tone)     ?? 50
+        level    = try c.decodeIfPresent(Float.self, forKey: .level)    ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
+    }
+}
+
+struct BossDistOneParams: Codable, Equatable {
+    var dist:     Float = 50    // %, 0...100
+    var tone:     Float = 50    // %, 0...100 — 800 Hz (warm) → 8 kHz (bright)
+    var level:    Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dist     = try c.decodeIfPresent(Float.self, forKey: .dist)     ?? 50
+        tone     = try c.decodeIfPresent(Float.self, forKey: .tone)     ?? 50
+        level    = try c.decodeIfPresent(Float.self, forKey: .level)    ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
+    }
+}
+
+struct VerminParams: Codable, Equatable {
+    var distortion: Float = 50  // %, 0...100
+    var filter:     Float = 30  // %, 0...100 — inverted: 0 = bright (5 kHz), 100 = dark (100 Hz)
+    var volume:     Float = 75  // %, 0...100
+    var autoGain:   Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        distortion = try c.decodeIfPresent(Float.self, forKey: .distortion) ?? 50
+        filter     = try c.decodeIfPresent(Float.self, forKey: .filter)     ?? 30
+        volume     = try c.decodeIfPresent(Float.self, forKey: .volume)     ?? 75
+        autoGain   = try c.decodeIfPresent(Bool.self,  forKey: .autoGain)   ?? false
+    }
+}
+
+struct HorsemanParams: Codable, Equatable {
+    var gain:     Float = 25    // %, 0...100 — 0 = clean boost, 100 = driven blend
+    var treble:   Float = 50    // %, 0...100 — sparkle above 3 kHz
+    var output:   Float = 75    // %, 0...100
+    var autoGain: Bool  = false
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        gain     = try c.decodeIfPresent(Float.self, forKey: .gain)     ?? 25
+        treble   = try c.decodeIfPresent(Float.self, forKey: .treble)   ?? 50
+        output   = try c.decodeIfPresent(Float.self, forKey: .output)   ?? 75
+        autoGain = try c.decodeIfPresent(Bool.self,  forKey: .autoGain) ?? false
     }
 }
 
@@ -1170,10 +1446,10 @@ extension PitchScale {
 struct PitchGuideParams: Codable, Equatable {
     var key: Int = 0                    // 0=C … 11=B
     var scale: PitchScale = .major
-    // Defaults are Natural – Tight, A Little, All the Way
-    var retuneSpeed: Float = 60         // ms to land on the note, 0...400; 0 = instant (robotic)
+    // Defaults are Natural – Loose, A Little, Mostly
+    var retuneSpeed: Float = 150        // ms to land on the note, 0...400; 0 = instant (robotic)
     var tolerance: Float = 10           // cents, 0...50; deviations this small are left alone
-    var amount: Float = 100             // %, 0...100; how much of the error is removed
+    var amount: Float = 50              // %, 0...100; how much of the error is removed
     var humanize: Float = 20            // %, 0...100; slows retune on held notes
     /// Show the four correction sliders instead of the Speed / Flex / Amount choices
     var customCorrection: Bool = false
@@ -1220,9 +1496,15 @@ struct PitchGuideParams: Codable, Equatable {
         humanize = try c.decodeIfPresent(Float.self, forKey: .humanize) ?? d.humanize
         if let custom = try c.decodeIfPresent(Bool.self, forKey: .customCorrection) {
             customCorrection = custom
+            // Choice values changed (e.g. Mostly: 75→50). If a save claimed to be using choices
+            // but no longer matches any, snap to the nearest ones rather than showing blank pickers.
+            if !customCorrection && !matchesChoices { snapToChoices() }
         } else if retuneSpeed == 50 && tolerance == 10 && amount == 100 && humanize == 0 {
-            // Saved before the choices, on the old defaults: move to the nearest choices
+            // Saved before the choices, on the old defaults: move to the nearest choices.
+            // Flex is set outright: tolerance 10 / humanize 0 is exactly as near Locked as
+            // A Little, and the old default was never meant to sound locked.
             snapToChoices()
+            tuneFlex = .aLittle
         } else {
             // Hand-set before the choices: keep the exact values, shown as sliders
             customCorrection = !matchesChoices
@@ -1345,7 +1627,7 @@ enum TuneAmount: CaseIterable, Identifiable {
     }
 
     var amount: Float {
-        switch self { case .nudge: 40; case .mostly: 75; case .allTheWay: 100 }
+        switch self { case .nudge: 40; case .mostly: 50; case .allTheWay: 100 }
     }
 }
 
@@ -1423,6 +1705,10 @@ extension PitchGuideParams {
 
 struct ChannelFXSlot: Codable, Equatable {
     var type: BuiltInFXType? = nil
+    /// Non-nil when a third-party AUv3 effect is loaded; `type` must be nil in that case
+    var auv3: AUv3SlotIdentity? = nil
+    /// Serialised `[String: Any]` full state from the AUv3 plugin's last editor session
+    var auv3State: Data? = nil
     var isBypassed: Bool = false
     var gain: GainParams = .init()
     var eq: EQ3BandParams = .init()
@@ -1442,6 +1728,11 @@ struct ChannelFXSlot: Codable, Equatable {
     var punch: PunchParams = .init()
     var smartGate: SmartGateParams = .init()
     var makeRoom: MakeRoomParams = .init()
+    var screamer:    ScreamerParams    = .init()
+    var bossDistOne: BossDistOneParams = .init()
+    var vermin:      VerminParams      = .init()
+    var horseman:    HorsemanParams    = .init()
+    var ampModel:    AmpModelParams    = .init()
     /// Compressor (either character) sidechain
     var sidechain: SidechainParams = .init()
 
@@ -1451,6 +1742,8 @@ struct ChannelFXSlot: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         type = try? c.decodeIfPresent(BuiltInFXType.self, forKey: .type)
+        auv3 = try c.decodeIfPresent(AUv3SlotIdentity.self, forKey: .auv3)
+        auv3State = try c.decodeIfPresent(Data.self, forKey: .auv3State)
         isBypassed = try c.decodeIfPresent(Bool.self, forKey: .isBypassed) ?? false
         gain = try c.decodeIfPresent(GainParams.self, forKey: .gain) ?? .init()
         eq = try c.decodeIfPresent(EQ3BandParams.self, forKey: .eq) ?? .init()
@@ -1469,8 +1762,13 @@ struct ChannelFXSlot: Codable, Equatable {
         air = try c.decodeIfPresent(AirParams.self, forKey: .air) ?? .init()
         punch = try c.decodeIfPresent(PunchParams.self, forKey: .punch) ?? .init()
         smartGate = try c.decodeIfPresent(SmartGateParams.self, forKey: .smartGate) ?? .init()
-        makeRoom = try c.decodeIfPresent(MakeRoomParams.self, forKey: .makeRoom) ?? .init()
-        sidechain = try c.decodeIfPresent(SidechainParams.self, forKey: .sidechain) ?? .init()
+        makeRoom    = try c.decodeIfPresent(MakeRoomParams.self,    forKey: .makeRoom)    ?? .init()
+        screamer    = try c.decodeIfPresent(ScreamerParams.self,    forKey: .screamer)    ?? .init()
+        bossDistOne = try c.decodeIfPresent(BossDistOneParams.self, forKey: .bossDistOne) ?? .init()
+        vermin      = try c.decodeIfPresent(VerminParams.self,      forKey: .vermin)      ?? .init()
+        horseman    = try c.decodeIfPresent(HorsemanParams.self,    forKey: .horseman)    ?? .init()
+        ampModel    = try c.decodeIfPresent(AmpModelParams.self,    forKey: .ampModel)    ?? .init()
+        sidechain   = try c.decodeIfPresent(SidechainParams.self,   forKey: .sidechain)   ?? .init()
     }
 }
 
@@ -1563,7 +1861,7 @@ struct OutputRoute: Codable, Hashable {
 struct ChannelMacro: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String = "Preset"
-    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 6)
+    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 8)
     var output: OutputRoute = .init()
     var volume: Float = 1.0
     var isMuted: Bool = false
@@ -1581,7 +1879,7 @@ struct AudioChannel: Codable, Identifiable, Equatable {
     var output: OutputRoute = .init()
     var volume: Float = 1.0
     var isMuted: Bool = false
-    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 6)
+    var slots: [ChannelFXSlot] = Array(repeating: ChannelFXSlot(), count: 8)
     var macros: [ChannelMacro] = []
     /// 1-based channel on the linked mixer; nil = same as the interface input
     var mixerChannel: Int? = nil
@@ -1606,7 +1904,7 @@ extension ChannelMacro {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Preset"
-        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 6)
+        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 8)
         output = try decodeOutput(c, key: .output, decoder: decoder)
         volume = try c.decodeIfPresent(Float.self, forKey: .volume) ?? 1
         isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
@@ -1623,7 +1921,7 @@ extension AudioChannel {
         output = try decodeOutput(c, key: .output, decoder: decoder)
         volume = try c.decodeIfPresent(Float.self, forKey: .volume) ?? 1
         isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
-        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 6)
+        slots = try c.decodeIfPresent([ChannelFXSlot].self, forKey: .slots) ?? Array(repeating: ChannelFXSlot(), count: 8)
         macros = try c.decodeIfPresent([ChannelMacro].self, forKey: .macros) ?? []
         mixerChannel = try c.decodeIfPresent(Int.self, forKey: .mixerChannel)
     }
@@ -1631,16 +1929,3 @@ extension AudioChannel {
 
 // MARK: - Reverb preset names (matches AVAudioUnitReverbPreset rawValues 0-12)
 
-extension ReverbParams {
-    static let presetNames = [
-        "Small Room", "Medium Room", "Large Room",
-        "Medium Hall", "Large Hall", "Plate",
-        "Medium Chamber", "Large Chamber", "Cathedral",
-        "Large Room 2", "Medium Hall 2", "Medium Hall 3", "Large Hall 2"
-    ]
-
-    var presetName: String {
-        ReverbParams.presetNames.indices.contains(roomPreset)
-            ? ReverbParams.presetNames[roomPreset] : "Unknown"
-    }
-}

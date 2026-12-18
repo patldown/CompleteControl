@@ -119,6 +119,9 @@ final class AppleMusicReference {
     func refreshSubscription() async {
         authorization = MusicAuthorization.currentStatus  // may have changed in Settings
         guard isAuthorized else { return }
+        // Reset before re-checking: an offline error can misfire as developerTokenRequestFailed
+        // (Apple's token server is also unreachable), permanently blocking playback until restart.
+        isNotSetUp = false
         do {
             canPlayCatalog = try await MusicSubscription.current.canPlayCatalogContent
         } catch {

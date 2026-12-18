@@ -26,6 +26,8 @@ struct AddSongView: View {
     @State private var selectedTemplate: MIDICommandTemplate?
     @State private var showingTemplates = false
     @State private var showingGenrePicker = false
+
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
     
     var body: some View {
         NavigationStack {
@@ -105,36 +107,38 @@ struct AddSongView: View {
                     Text("Song Details")
                 }
                 
-                Section {
-                    Button {
-                        showingTemplates = true
-                    } label: {
-                        Label("Add MIDI Commands from Template", systemImage: "doc.text")
-                    }
-                    
-                    if let template = selectedTemplate {
-                        HStack {
-                            Image(systemName: template.deviceType.icon)
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(template.name)
-                                    .font(.subheadline)
-                                Text("\(template.commands.count) commands")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Remove") {
-                                selectedTemplate = nil
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                if showMIDIFeatures {
+                    Section {
+                        Button {
+                            showingTemplates = true
+                        } label: {
+                            Label("Add MIDI Commands from Template", systemImage: "doc.text")
                         }
+
+                        if let template = selectedTemplate {
+                            HStack {
+                                Image(systemName: template.deviceType.icon)
+                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(template.name)
+                                        .font(.subheadline)
+                                    Text("\(template.commands.count) commands")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Remove") {
+                                    selectedTemplate = nil
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                            }
+                        }
+                    } header: {
+                        Text("MIDI Commands")
+                    } footer: {
+                        Text("You can add commands from a template now, or add them later.")
                     }
-                } header: {
-                    Text("MIDI Commands")
-                } footer: {
-                    Text("You can add commands from a template now, or add them later.")
                 }
             }
             .navigationTitle("Add Song")

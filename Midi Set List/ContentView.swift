@@ -15,6 +15,11 @@ struct ContentView: View {
     // Observed so the Routing tab appears/disappears as the interface connects/disconnects
     private let routingStore = AudioRoutingStore.shared
 
+    @AppStorage("showTabDevices")     private var showTabDevices     = true
+    @AppStorage("showTabConnections") private var showTabConnections = true
+    @AppStorage("showTabActivity")    private var showTabActivity    = true
+    @AppStorage("showTabHelp")        private var showTabHelp        = true
+
     private struct PendingImport: Identifiable {
         let id = UUID()
         let archive: DataArchive
@@ -44,25 +49,33 @@ struct ContentView: View {
             }
             .accessibilityIdentifier("tab-songs")
 
-            Tab("Devices", systemImage: "pianokeys", value: "devices") {
-                DeviceLibraryView()
+            if showTabDevices {
+                Tab("Devices", systemImage: "pianokeys", value: "devices") {
+                    DeviceLibraryView()
+                }
+                .accessibilityIdentifier("tab-devices")
             }
-            .accessibilityIdentifier("tab-devices")
 
-            Tab("Connections", systemImage: "cable.connector", value: "connections") {
-                ConnectionsView()
+            if showTabConnections {
+                Tab("Connections", systemImage: "cable.connector", value: "connections") {
+                    ConnectionsView()
+                }
+                .accessibilityIdentifier("tab-connections")
             }
-            .accessibilityIdentifier("tab-connections")
 
-            Tab("Activity", systemImage: "waveform", value: "activity") {
-                ActivityLogView()
+            if showTabActivity {
+                Tab("Activity", systemImage: "waveform", value: "activity") {
+                    ActivityLogView()
+                }
+                .accessibilityIdentifier("tab-activity")
             }
-            .accessibilityIdentifier("tab-activity")
 
-            Tab("Help", systemImage: "questionmark.circle", value: "help") {
-                HelpView()
+            if showTabHelp {
+                Tab("Help", systemImage: "questionmark.circle", value: "help") {
+                    HelpView()
+                }
+                .accessibilityIdentifier("tab-help")
             }
-            .accessibilityIdentifier("tab-help")
 
             Tab("Settings", systemImage: "gear", value: "settings") {
                 SettingsView()
@@ -72,6 +85,11 @@ struct ContentView: View {
         .overlay(alignment: .bottomLeading) {
             SystemStatsView()
                 .padding(.leading, 8)
+                .padding(.bottom, 60)   // clear tab bar + latency bar
+        }
+        .overlay(alignment: .bottomTrailing) {
+            AssistantButton()
+                .padding(.trailing, 16)
                 .padding(.bottom, 60)   // clear tab bar + latency bar
         }
         .liveFollowPrompts()

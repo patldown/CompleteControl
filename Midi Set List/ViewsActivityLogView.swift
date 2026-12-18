@@ -13,11 +13,24 @@ struct ActivityLogView: View {
     @State private var filter: Filter = .all
     @State private var savingEntry: ActivityLog.Entry?
 
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+
     enum Filter: String, CaseIterable {
         case all    = "All"
         case midi   = "MIDI"
         case osc    = "OSC"
         case errors = "Errors"
+    }
+
+    private var visibleFilters: [Filter] {
+        Filter.allCases.filter { f in
+            switch f {
+            case .midi: return showMIDIFeatures
+            case .osc:  return showOSCFeatures
+            default:    return true
+            }
+        }
     }
 
     var filteredEntries: [ActivityLog.Entry] {
@@ -33,12 +46,14 @@ struct ActivityLogView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Filter", selection: $filter) {
-                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(visibleFilters, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 .background(Color(.systemGroupedBackground))
+                .onChange(of: showMIDIFeatures) { _, on in if !on && filter == .midi { filter = .all } }
+                .onChange(of: showOSCFeatures)  { _, on in if !on && filter == .osc  { filter = .all } }
 
                 if filteredEntries.isEmpty {
                     ContentUnavailableView {

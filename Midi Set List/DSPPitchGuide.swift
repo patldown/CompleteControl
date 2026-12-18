@@ -97,9 +97,16 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     private var noteHops = 0
     private var desiredCents: Float = 0
     private var smoothCoeff: Float = 1
+    // Note-change debounce: require 2 consecutive hops on a new note before committing,
+    // so a single stray frame can't flip the correction target and cause warble.
+    private var pendingNote = -1
+    private var pendingNoteHops = 0
+    // Rolling 3-point tau history for median filter; suppresses single-hop YIN outliers
+    // that would otherwise jitter PSOLA grain spacing and sound like warbling.
+    private var prevTau: (Float, Float) = (200, 200)
 
     // Shifter
-    private var period: Double = 300        // samples; last detected
+    private var period: Double = 300        // samples; last estimated (octave-guarded)
     private var correction: Float = 0       // cents, smoothed
     private var ratio: Double = 1
     private var dA: Double = 300, wA: Double = 600
@@ -140,6 +147,8 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         sampleRate = sr
         period = sr / 250
         wA = 2 * period; wB = wA
+        let defaultTau = Float(sr / 250)
+        prevTau = (defaultTau, defaultTau)
         dA = period; dB = 0
         psolaPrimed = false
     }
@@ -281,7 +290,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         psolaPrimed = true
     }
 
-    /// Grain half-length: one detected period, so each grain spans two periods
+    /// Grain half-length: one detected period, so each grain spans two periods.
     @inline(__always) private func grainHalf() -> Int {
         max(16, min(Self.maxLag, Int(period.rounded())))
     }
@@ -293,16 +302,14 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             let r = max(0.5, min(2, ratio))
             let phi = max(0.25, min(4, formantFactor))
             let hop = period / r
-            // Output half-length: one period re-scaled by the formant factor (reading a grain
-            // faster squeezes its resonances up), but always long enough to reach the next grain
+            // Grain must span at least 75% of the hop so there's always overlap.
             let h = max(16, min(Self.maxLag, Int(max(period / phi, 0.75 * hop).rounded())))
             let span = Double(h) * phi               // input half-span the grain reads
             let mark = Int(nextMark.rounded())
             guard mark - h <= t else { break }
 
-            // Cut the grain as recently as its input allows, stepping from the last cut by
-            // whole periods so consecutive grains line up in phase. Repeating a period
-            // (shifting up) or skipping one (shifting down) is how PSOLA keeps time.
+            // Cut the grain stepping from the last cut by whole periods so consecutive
+            // grains line up in phase (PSOLA's fundamental phase-continuity invariant).
             let target = Double(mark - h) - span - 2
             var center = lastCenter + ((target - lastCenter) / period).rounded() * period
             while center + span + 2 > Double(t) { center -= period }
@@ -310,12 +317,21 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             lastCenter = center
 
             let hD = Double(h)
+            // Chebyshev recurrence: cos((j+1)Δ) = 2cos(Δ)·cos(jΔ) - cos((j-1)Δ), Δ = π/h
+            // Replaces O(h) cos() calls with one cos() per grain + O(h) multiplications.
+            let cosD = cos(Double.pi / hD)
+            let twoCosD = 2.0 * cosD
+            var cPrev = cos((-hD - 1.0) * Double.pi / hD)  // cos at j = -h-1
+            var cCurr = -1.0                                 // cos(-π) = cos(-h·Δ)
             for j in -h...h {
-                let w = 0.5 + 0.5 * cos(Double.pi * Double(j) / hD)
+                let w = 0.5 + 0.5 * cCurr
                 let x = readAbsolute(center + Double(j) * phi)
                 let o = (mark + j) & mask
                 ola[o] += Float(w * x)
                 olaWin[o] += Float(w)
+                let cNext = twoCosD * cCurr - cPrev
+                cPrev = cCurr
+                cCurr = cNext
             }
             grainLatency = hD + span + 2
             // Grain spacing sets the pitch; the read rate inside each grain sets the formants
@@ -344,13 +360,15 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     @inline(__always) private func readAbsolute(_ pos: Double) -> Double {
         let mask = Self.ringSize - 1
         let i = Int(pos.rounded(.down))
-        let t = pos - Double(i)
-        let xm1 = Double(ring[(i - 1) & mask]), x0 = Double(ring[i & mask])
-        let x1 = Double(ring[(i + 1) & mask]), x2 = Double(ring[(i + 2) & mask])
-        let c1 = 0.5 * (x1 - xm1)
-        let c2 = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2
-        let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
-        return ((c3 * t + c2) * t + c1) * t + x0
+        let t = Float(pos - Double(i))   // sub-sample offset; Float precision is sufficient
+        let xm1 = ring[(i - 1) & mask]
+        let x0  = ring[i & mask]
+        let x1  = ring[(i + 1) & mask]
+        let x2  = ring[(i + 2) & mask]
+        let c1: Float = 0.5 * (x1 - xm1)
+        let c2: Float = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2
+        let c3: Float = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+        return Double(((c3 * t + c2) * t + c1) * t + x0)
     }
 
     // MARK: - Detection + decision (once per hop)
@@ -378,7 +396,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let gateDB = Float(bitPattern: gateDBBits.load(ordering: .relaxed))
         let pickiness = Float(bitPattern: pickinessBits.load(ordering: .relaxed))
         let threshold = 0.25 - 0.15 * pickiness            // lenient 0.25 … strict 0.10
-        let requiredHops = 1 + Int(pickiness * 4)          // ~5 ms … ~27 ms of steady pitch
+        let requiredHops = 2 + Int(pickiness * 5)          // ~10 ms … ~37 ms of steady pitch
 
         var foundTau = -1
         if levelDB > gateDB {
@@ -412,11 +430,47 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let denom = a - 2 * b + c
         let shift = denom != 0 ? max(-0.5, min(0.5, 0.5 * (a - c) / denom)) : 0
         let tauExact = Float(foundTau) + shift
+
+        // Use raw tau for pitch detection and note targeting — no lag.
         let hz = sr / tauExact
         let midi = 69 + 12 * log2(hz / 440)
 
-        period = Double(tauExact)
-        stableHops = abs(midi - lastMidi) < 0.75 ? stableHops + 1 : 1
+        // 3-point running median on tau: eliminates single-hop YIN outliers from period
+        // tracking without adding any lag to pitch detection or note targeting.
+        var mt0 = prevTau.0, mt1 = prevTau.1, mt2 = tauExact
+        if mt0 > mt1 { swap(&mt0, &mt1) }; if mt1 > mt2 { swap(&mt1, &mt2) }
+        if mt0 > mt1 { swap(&mt0, &mt1) }
+        let filteredTau = mt1
+        prevTau = (prevTau.1, tauExact)
+
+        let pitchStable = abs(midi - lastMidi) < 0.75
+        let prevStableHops = stableHops
+        stableHops = pitchStable ? stableHops + 1 : 1
+        // Octave-continuity guard uses the median-filtered tau so octave-flip rejection
+        // isn't confused by single-frame YIN outliers.
+        let tauD = Double(filteredTau)
+        var periodTarget = tauD
+        if pitchStable && stableHops >= 2 {
+            let r = filteredTau / Float(period)
+            if r > 1.7 && r < 2.3 && filteredTau / 2 >= Float(tauMin) {
+                periodTarget = tauD / 2      // sub-harmonic detected; prefer octave-up period
+            } else if r > 0.43 && r < 0.57 && Int((tauD * 2).rounded()) <= tauMax {
+                periodTarget = tauD * 2      // harmonic detected; prefer octave-down period
+            } else if r > 1.2 || r < 0.83 {
+                periodTarget = period        // >20% on stable pitch: hold (YIN glitch)
+            }
+        }
+        if pitchStable {
+            // 0.3 (vs old 0.35): median already removed outliers so less smoothing is needed,
+            // but we still need fast tracking to keep PSOLA grain spacing in sync with the voice.
+            period += (periodTarget - period) * 0.3
+        } else if prevStableHops >= 3 {
+            // Single noisy frame in a long stable phrase: smooth quickly instead of snapping
+            // to avoid a sudden hop-spacing change that would click or warble.
+            period += (tauD - period) * 0.6
+        } else {
+            period = tauD   // new phrase or genuine large pitch jump: snap to follow
+        }
         lastMidi = midi
         detectedMidiBits.store(midi.bitPattern, ordering: .relaxed)
         guard stableHops >= requiredHops else { return }
@@ -424,25 +478,36 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         // Nearest allowed note
         let allowed = scaleMaskBits.load(ordering: .relaxed) & 0xFFF
         let note = nearestNote(to: midi, allowed: allowed == 0 ? 0xFFF : allowed)
-        let errorCents = (Float(note) - midi) * 100
         let tolerance = Float(bitPattern: toleranceBits.load(ordering: .relaxed))
 
-        if note != targetNote {
-            targetNote = note
-            noteHops = 0
-            engaged = abs(errorCents) > tolerance
-        } else {
+        // Note-change debounce: a new candidate note must appear on 2 consecutive hops before
+        // we commit. This stops the corrector from chasing alternate targets when the singer
+        // sits between two notes, which would create a low-frequency warble in the output.
+        if note == targetNote {
+            pendingNote = -1; pendingNoteHops = 0
             noteHops += 1
+            let e = targetNote >= 0 ? (Float(targetNote) - midi) * 100 : 0
             if engaged {
-                if abs(errorCents) < tolerance * 0.5 { engaged = false }   // back in tune: let go
-            } else if abs(errorCents) > tolerance {
+                if abs(e) < tolerance * 0.5 { engaged = false }
+            } else if abs(e) > tolerance {
                 engaged = true
             }
+        } else if note == pendingNote {
+            pendingNoteHops += 1
+            if pendingNoteHops >= 2 {
+                targetNote = note; pendingNote = -1; pendingNoteHops = 0; noteHops = 0
+                engaged = abs((Float(note) - midi) * 100) > tolerance
+            }
+        } else {
+            pendingNote = note; pendingNoteHops = 1
         }
 
         let amount = Float(bitPattern: amountBits.load(ordering: .relaxed))
+        // errorCents is always relative to the committed targetNote, not the candidate.
+        // This keeps the correction steady while the debounce counts hops on a new note.
+        let errorCents = targetNote >= 0 ? (Float(targetNote) - midi) * 100 : 0
         desiredCents = engaged ? errorCents * amount : 0
-        targetMidiBits.store(Float(engaged ? note : -1).bitPattern, ordering: .relaxed)
+        targetMidiBits.store(Float(engaged && targetNote >= 0 ? targetNote : -1).bitPattern, ordering: .relaxed)
 
         // Retune Speed, slowed on held notes by Humanize (fast on short notes, looser on long ones)
         var retuneMs = Float(bitPattern: retuneMsBits.load(ordering: .relaxed))
@@ -452,7 +517,10 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         }
         // Retune Speed is the time to land (~95% of the way, three time constants), like Auto-Tune
         let timeConstantMs = retuneMs / 3
-        smoothCoeff = timeConstantMs < 1 ? 1 : 1 - exp(-1 / (sr * timeConstantMs / 1000))
+        // 2 ms minimum prevents a one-sample correction jump in "instant" mode, which causes
+        // a step change in hop spacing that misaligns PSOLA grain centers → click.
+        let clampedTC = max(2.0, timeConstantMs)
+        smoothCoeff = 1 - exp(-1 / (sr * clampedTC / 1000))
     }
 
     /// Nothing sung (or not confidently): glide back to no correction
@@ -461,8 +529,10 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         lastMidi = -1
         engaged = false
         targetNote = -1
+        pendingNote = -1
+        pendingNoteHops = 0
         desiredCents = 0
-        smoothCoeff = 1 - exp(-1 / (Float(sampleRate) * 0.03))
+        smoothCoeff = 1 - exp(-1 / (Float(sampleRate) * 0.08))
         detectedMidiBits.store(Float(-1).bitPattern, ordering: .relaxed)
         targetMidiBits.store(Float(-1).bitPattern, ordering: .relaxed)
     }

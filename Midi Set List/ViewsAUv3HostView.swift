@@ -6,6 +6,7 @@
 //  plugin browser, and each plugin's native AUViewController.
 //
 
+import AudioToolbox
 import AVFoundation
 import CoreAudioKit
 import SwiftUI
@@ -19,6 +20,7 @@ struct AUv3HostView: View {
     @State private var uiTarget: SlotRef?
     @State private var loadingSlot: Int?
     @State private var errorBanner: String?
+    @State private var expandedSlots: Set<Int> = []
 
     var body: some View {
         List {
@@ -126,6 +128,9 @@ struct AUv3HostView: View {
         Section {
             ForEach(Array(host.slots.enumerated()), id: \.offset) { index, slot in
                 slotRow(index: index, slot: slot)
+                if slot.isLoaded {
+                    parameterDisclosure(for: slot, at: index)
+                }
             }
         } header: {
             Text("Effects — \(host.slots.filter(\.isLoaded).count) of 4 loaded")
@@ -220,10 +225,124 @@ struct AUv3HostView: View {
             loadingSlot = nil
         }
     }
+
+    // MARK: - Parameter tree
+
+    @ViewBuilder
+    private func parameterDisclosure(for slot: AUv3Slot, at index: Int) -> some View {
+        if let tree = slot.audioUnit?.auAudioUnit.parameterTree {
+            let params = flatParams(from: tree)
+            if !params.isEmpty {
+                DisclosureGroup(
+                    isExpanded: Binding(
+                        get: { expandedSlots.contains(index) },
+                        set: { if $0 { expandedSlots.insert(index) } else { expandedSlots.remove(index) } }
+                    )
+                ) {
+                    ForEach(params) { fp in
+                        paramRow(fp)
+                    }
+                } label: {
+                    Label("Parameters (\(params.count))", systemImage: "slider.horizontal.3")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func flatParams(from tree: AUParameterTree) -> [FlatParam] {
+        var result: [FlatParam] = []
+        func visit(_ node: AUParameterNode, group: String?) {
+            if let p = node as? AUParameter {
+                result.append(FlatParam(groupName: group, param: p))
+            } else if let g = node as? AUParameterGroup {
+                for child in g.children { visit(child, group: g.displayName) }
+            }
+        }
+        for child in tree.children { visit(child, group: nil) }
+        return result
+    }
+
+    @ViewBuilder
+    private func paramRow(_ fp: FlatParam) -> some View {
+        let p = fp.param
+        if p.unit == .boolean {
+            Toggle(isOn: Binding(
+                get: { p.value >= 0.5 },
+                set: { p.value = $0 ? p.maxValue : p.minValue }
+            )) {
+                paramLabel(fp)
+            }
+        } else if p.unit == .indexed,
+                  let strings = p.valueStrings,
+                  strings.count == Int(p.maxValue - p.minValue) + 1,
+                  strings.count <= 8 {
+            Picker(selection: Binding(
+                get: { Int(p.value - p.minValue) },
+                set: { p.value = AUValue($0) + p.minValue }
+            )) {
+                ForEach(strings.indices, id: \.self) { i in Text(strings[i]).tag(i) }
+            } label: {
+                paramLabel(fp)
+            }
+        } else if p.minValue < p.maxValue {
+            LabeledContent {
+                HStack(spacing: 6) {
+                    Slider(value: Binding(
+                        get: { Double(p.value) },
+                        set: { p.value = p.unit == .indexed ? AUValue($0.rounded()) : AUValue($0) }
+                    ), in: Double(p.minValue)...Double(p.maxValue))
+                    Text(formattedParam(p))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 50, alignment: .trailing)
+                }
+            } label: {
+                paramLabel(fp)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func paramLabel(_ fp: FlatParam) -> some View {
+        if let g = fp.groupName, !g.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(fp.param.displayName).font(.subheadline)
+                Text(g).font(.caption2).foregroundStyle(.tertiary)
+            }
+        } else {
+            Text(fp.param.displayName).font(.subheadline)
+        }
+    }
+
+    private func formattedParam(_ p: AUParameter) -> String {
+        let v = p.value
+        switch p.unit {
+        case .decibels:          return String(format: "%.1f dB", v)
+        case .percent:           return String(format: "%.0f%%", v)
+        case .hertz:             return v >= 1000 ? String(format: "%.1f kHz", v / 1000) : String(format: "%.0f Hz", v)
+        case .seconds:           return v >= 1 ? String(format: "%.2f s", v) : String(format: "%.0f ms", v * 1000)
+        case .milliseconds:      return String(format: "%.0f ms", v)
+        case .cents:             return String(format: "%.0f ¢", v)
+        case .relativeSemiTones: return String(format: "%.1f st", v)
+        case .octaves:           return String(format: "%.2f oct", v)
+        case .BPM:               return String(format: "%.0f BPM", v)
+        case .pan:               return v == 0 ? "C" : v < 0 ? String(format: "L%.0f", -v * 100) : String(format: "R%.0f", v * 100)
+        case .indexed:           return String(format: "%.0f", v)
+        default:                 return String(format: "%.3g", v)
+        }
+    }
 }
 
 // Small Identifiable wrapper so sheet(item:) works with plain Int indices
 private struct SlotRef: Identifiable { let id: Int }
+
+private struct FlatParam: Identifiable {
+    var id: AUParameterAddress { param.address }
+    let groupName: String?
+    let param: AUParameter
+}
 
 // MARK: - Plugin browser
 
@@ -288,6 +407,8 @@ struct AUv3PluginUISheet: View {
     let title: String
     @State private var pluginVC: UIViewController?
     @State private var noUI = false
+    // Landscape default; replaced by the plugin's own preferredContentSize if it provides one
+    @State private var contentSize = CGSize(width: 680, height: 420)
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -299,12 +420,14 @@ struct AUv3PluginUISheet: View {
                         systemImage: "slider.horizontal.below.square.and.square.filled",
                         description: Text("This plugin doesn't provide a custom interface.")
                     )
+                    .frame(width: contentSize.width, height: contentSize.height)
                 } else if let vc = pluginVC {
                     AUViewControllerRepresentable(viewController: vc)
                         .ignoresSafeArea()
+                        .frame(width: contentSize.width, height: contentSize.height)
                 } else {
                     ProgressView("Loading…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: contentSize.width, height: contentSize.height)
                 }
             }
             .navigationTitle(title)
@@ -315,13 +438,22 @@ struct AUv3PluginUISheet: View {
                 }
             }
         }
+        .presentationSizing(.fitted)
         .task {
             let vc = await withCheckedContinuation { (continuation: CheckedContinuation<UIViewController?, Never>) in
                 audioUnit.auAudioUnit.requestViewController { vc in
                     continuation.resume(returning: vc)
                 }
             }
-            if let vc { pluginVC = vc } else { noUI = true }
+            if let vc {
+                let pcs = vc.preferredContentSize
+                if pcs.width > 100 && pcs.height > 100 {
+                    contentSize = pcs
+                }
+                pluginVC = vc
+            } else {
+                noUI = true
+            }
         }
     }
 }

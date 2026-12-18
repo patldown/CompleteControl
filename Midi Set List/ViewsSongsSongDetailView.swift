@@ -43,6 +43,9 @@ struct SongDetailView: View {
     // Track if we're in a navigation stack or presented as sheet
     var isInSheet: Bool = false
 
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+    @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+
     private let timeSignatures = SongDefaults.timeSignatures
     
     private let clipboard = CommandClipboard.shared
@@ -124,13 +127,17 @@ struct SongDetailView: View {
 
             clickTrackSection
 
-            midiClockSection
+            if showMIDIFeatures {
+                midiClockSection
+            }
 
             SongChartsSection(song: song) { showingLyricsPerformance = true }
 
-            SongSnapshotsSection(song: song, selected: $selectedSnapshot,
-                                 footerOverride: isSelectMode ? "Select commands for batch operations." : nil) {
-                snapshotSectionContent
+            if showMIDIFeatures || showOSCFeatures {
+                SongSnapshotsSection(song: song, selected: $selectedSnapshot,
+                                     footerOverride: isSelectMode ? "Select commands for batch operations." : nil) {
+                    snapshotSectionContent
+                }
             }
         }
         .navigationTitle(song.name)

@@ -42,6 +42,8 @@ private struct PerformSetListPicker: View {
     @State private var selectedID: NSManagedObjectID?
     @State private var showingBTMIDI = false
 
+    @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
+
     private var selected: SetList? {
         setLists.first { $0.objectID == selectedID }
     }
@@ -75,21 +77,25 @@ private struct PerformSetListPicker: View {
                 Text("Choose a Set List")
             }
 
-            Section {
-                NavigationLink {
-                    MIDIRemoteSettingsView()
-                } label: {
-                    LabeledContent {
-                        Text(remote.isEnabled ? remote.receiveChannelLabel : "Off")
+            if showMIDIFeatures {
+                Section {
+                    NavigationLink {
+                        MIDIRemoteSettingsView()
                     } label: {
-                        Label("MIDI Control", systemImage: "slider.horizontal.below.rectangle")
+                        LabeledContent {
+                            Text(remote.isEnabled ? remote.receiveChannelLabel : "Off")
+                        } label: {
+                            Label("MIDI Control", systemImage: "slider.horizontal.below.rectangle")
+                        }
+                    }
+                } footer: {
+                    if remote.isEnabled {
+                        Text("Snapshots on \(remote.snapshotRangeLabel). Previous / Next song on \(remote.binding(for: .previousSong)?.label ?? "—") / \(remote.binding(for: .nextSong)?.label ?? "—").")
                     }
                 }
-            } footer: {
-                if remote.isEnabled {
-                    Text("Snapshots on \(remote.snapshotRangeLabel). Previous / Next song on \(remote.binding(for: .previousSong)?.label ?? "—") / \(remote.binding(for: .nextSong)?.label ?? "—").")
-                }
             }
+
+            PracticeRecordSection()
         }
         .navigationTitle("Perform")
         .offlineStatusBadge()
@@ -138,6 +144,154 @@ private struct PerformSetListPicker: View {
     }
 }
 
+// MARK: - Practice recording section
+
+/// Appears in the set-list picker so you can capture all routing channels before a rehearsal.
+/// All channels are armed by default; disarm any you don't want included. Records pre-FX and
+/// post-FX simultaneously (post-FX only for armed channels). Export as .wav when done.
+private struct PracticeRecordSection: View {
+    private let store = AudioRoutingStore.shared
+    private let engine = AudioRoutingEngine.shared
+    private let recorder = SnippetRecorder.shared
+    @AppStorage("snippetDurationSeconds") private var snippetDuration = 60
+
+    private var anyRecording: Bool {
+        recorder.armedChannels.contains {
+            if case .recording = recorder.state(for: $0) { return true }
+            return false
+        }
+    }
+
+    private var overallProgress: Double {
+        let progs = recorder.armedChannels.compactMap { id -> Double? in
+            if case .recording(let p) = recorder.state(for: id) { return p }
+            return nil
+        }
+        return progs.isEmpty ? 0 : progs.reduce(0, +) / Double(progs.count)
+    }
+
+    private var armedWithCapture: [UUID] {
+        let order = store.channels.map(\.id)
+        return recorder.armedChannels
+            .filter { recorder.hasRecording(for: $0) }
+            .sorted { (order.firstIndex(of: $0) ?? 999) < (order.firstIndex(of: $1) ?? 999) }
+    }
+
+    private var durationLabel: String {
+        snippetDuration < 60 ? "\(snippetDuration)s" : "\(snippetDuration / 60)m"
+    }
+
+    var body: some View {
+        Section {
+            if store.channels.isEmpty {
+                Text("No channels configured in Routing.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(store.channels) { channel in
+                    Toggle(isOn: Binding(
+                        get: { recorder.isArmed(channel.id) },
+                        set: { on in if on { recorder.arm(channel.id) } else { recorder.disarm(channel.id) } }
+                    )) {
+                        Label(channel.displayName, systemImage: "waveform")
+                    }
+                }
+            }
+
+            HStack(spacing: 12) {
+                Menu {
+                    ForEach([30, 60, 120, 180], id: \.self) { sec in
+                        Button {
+                            snippetDuration = sec
+                        } label: {
+                            let label = sec < 60 ? "\(sec)s" : "\(sec / 60)m"
+                            Label(label, systemImage: snippetDuration == sec ? "checkmark" : "")
+                        }
+                    }
+                } label: {
+                    Label(durationLabel, systemImage: "timer")
+                }
+
+                Spacer()
+
+                if anyRecording {
+                    ProgressView(value: overallProgress)
+                        .frame(width: 60)
+                    Button {
+                        recorder.stopAllRecording()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.red)
+                } else {
+                    Button {
+                        recorder.startRecordingAllArmed(duration: Double(snippetDuration))
+                    } label: {
+                        Label("Record", systemImage: "record.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(.red)
+                    .disabled(!engine.isRunning || recorder.armedChannels.isEmpty)
+                }
+            }
+            .animation(.default, value: anyRecording)
+
+            if !anyRecording && !armedWithCapture.isEmpty {
+                ForEach(armedWithCapture, id: \.self) { id in
+                    let name = store.channels.first { $0.id == id }?.displayName ?? "Channel"
+                    HStack(spacing: 8) {
+                        Text(name)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let url = recorder.exportPreFXURL(channelID: id) {
+                            ShareLink(item: url, subject: Text("Pre-FX: \(name)")) {
+                                Label("Dry", systemImage: "square.and.arrow.up")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        if let url = recorder.exportPostFXURL(channelID: id) {
+                            ShareLink(item: url, subject: Text("Post-FX: \(name)")) {
+                                Label("Wet", systemImage: "waveform.and.arrow.up")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        Button(role: .destructive) {
+                            recorder.clearRecording(channelID: id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Capture")
+        } footer: {
+            if !engine.isRunning {
+                Text("Turn Audio on in the Routing tab to record.")
+            } else if recorder.armedChannels.isEmpty {
+                Text("Arm at least one channel above.")
+            }
+        }
+        .onAppear {
+            // Default: arm all channels so you can just tap Record without manual setup
+            if recorder.armedChannels.isEmpty, !store.channels.isEmpty {
+                recorder.armAll(store.channels.map(\.id))
+            }
+        }
+    }
+}
+
 // MARK: - Playing
 
 private struct PerformPlayingView: View {
@@ -145,6 +299,9 @@ private struct PerformPlayingView: View {
     @Environment(MIDIManager.self) private var midiManager
     @ObservedObject private var remote = MIDIRemoteSettings.shared
     private let music = AppleMusicReference.shared
+
+    @AppStorage("performShowSnapshots")      private var showSnapshots      = true
+    @AppStorage("performShowReferenceTrack") private var showReferenceTrack = true
 
     @State private var showingBTMIDI = false
     @State private var showingReferencePlayer = false
@@ -193,9 +350,11 @@ private struct PerformPlayingView: View {
                     }
                 }
 
-                PerformSnapshotStrip(song: song)
-                    .id(song.objectID)
-                    .padding(.vertical, 10)
+                if showSnapshots {
+                    PerformSnapshotStrip(song: song)
+                        .id(song.objectID)
+                        .padding(.vertical, 10)
+                }
 
                 PerformLyricsPanel(song: song, isExpanded: $lyricsExpanded,
                                    title: "\(performance.songIndex + 1)/\(songs.count) · \(song.name)",
@@ -209,7 +368,7 @@ private struct PerformPlayingView: View {
                         if lyricsExpanded { songArrows(songs: songs) }
                     }
 
-                if !lyricsExpanded {
+                if !lyricsExpanded, remote.isEnabled {
                     remoteStatus
                         .padding(.horizontal)
                         .padding(.top, 8)
@@ -255,19 +414,21 @@ private struct PerformPlayingView: View {
                     Label("Bluetooth MIDI", systemImage: "wave.3.right")
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingReferencePlayer.toggle()
-                    if !showingReferencePlayer {
-                        music.stop()
-                        performance.practiceRate = 1.0
-                        performance.applyPracticeRate()
+            if showReferenceTrack {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingReferencePlayer.toggle()
+                        if !showingReferencePlayer {
+                            music.stop()
+                            performance.practiceRate = 1.0
+                            performance.applyPracticeRate()
+                        }
+                    } label: {
+                        Label("Reference Track", systemImage: showingReferencePlayer ? "headphones.circle.fill" : "headphones.circle")
+                            .foregroundStyle(showingReferencePlayer ? Color.accentColor : .primary)
                     }
-                } label: {
-                    Label("Reference Track", systemImage: showingReferencePlayer ? "headphones.circle.fill" : "headphones.circle")
-                        .foregroundStyle(showingReferencePlayer ? Color.accentColor : .primary)
+                    .accessibilityValue(showingReferencePlayer ? "On" : "Off")
                 }
-                .accessibilityValue(showingReferencePlayer ? "On" : "Off")
             }
         }
         .sheet(isPresented: $showingBTMIDI) {
@@ -275,6 +436,14 @@ private struct PerformPlayingView: View {
         }
         .onChange(of: performance.songIndex) { _, _ in
             if showingReferencePlayer { music.stop() }
+        }
+        .onChange(of: showReferenceTrack) { _, newValue in
+            if !newValue {
+                showingReferencePlayer = false
+                music.stop()
+                performance.practiceRate = 1.0
+                performance.applyPracticeRate()
+            }
         }
         .onDisappear {
             music.stop()
@@ -442,6 +611,7 @@ private struct PerformSongHeader: View {
     let index: Int
     let total: Int
     var nextSongName: String? = nil
+    @AppStorage("performShowMetronome") private var showMetronome = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -454,7 +624,7 @@ private struct PerformSongHeader: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
 
-            if song.bpm != nil {
+            if song.bpm != nil, showMetronome {
                 MetronomeControl(song: song)
             }
             if let notes = song.notes, !notes.isEmpty {
