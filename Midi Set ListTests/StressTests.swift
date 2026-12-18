@@ -287,8 +287,8 @@ struct DSPStressTests {
               Memory Δ:    \(String(format: "%+.1f", memDelta)) MB
             """)
 
-        #expect(wallElapsed < 15.0,
-                "Wall time \(String(format: "%.2f", wallElapsed))s exceeded 15s budget")
+        // Speed is judged per buffer against real time, not by total wall time, which
+        // mostly measures the machine (a shared CI runner takes far longer than a Mac)
         #expect(perBufMs < realTimeMs * 5,
                 "Per-buffer \(String(format: "%.3f", perBufMs))ms > 5× real-time (\(String(format: "%.2f", realTimeMs * 5))ms)")
         #expect(memDelta < 20.0,
