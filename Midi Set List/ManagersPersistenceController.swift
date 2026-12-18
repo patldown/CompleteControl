@@ -2,10 +2,8 @@
 //  PersistenceController.swift
 //  Midi Set List
 //
-//  CloudKit sync is ready but disabled until an Apple Developer membership is active.
-//  To enable: add the iCloud + Background Modes capabilities in Xcode Signing & Capabilities,
-//  then change NSPersistentContainer → NSPersistentCloudKitContainer and uncomment the
-//  two store-description blocks in init(inMemory:).
+//  Two CloudKit-mirrored stores: private (your data) and shared (set lists others share
+//  with you). Test runs use an in-memory store with no CloudKit; see isTestRun.
 //
 
 import CloudKit
@@ -14,9 +12,18 @@ import Foundation
 
 final class PersistenceController {
 
-    /// UI tests launch with -ui-testing: a fresh in-memory store each run, so they never
-    /// touch (or depend on) real data
-    static let shared = PersistenceController(inMemory: ProcessInfo.processInfo.arguments.contains("-ui-testing"))
+    /// Test runs get a fresh in-memory store each time, so they never touch (or depend on)
+    /// real data or iCloud
+    static let shared = PersistenceController(inMemory: isTestRun)
+
+    /// UI tests launch the app with -ui-testing; unit tests run inside the app, where XCTest
+    /// sets XCTestConfigurationFilePath. Test builds are often unsigned (no iCloud
+    /// entitlement), and CloudKit traps at launch without one.
+    static var isTestRun: Bool {
+        let info = ProcessInfo.processInfo
+        return info.arguments.contains("-ui-testing")
+            || info.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     static let preview: PersistenceController = { PersistenceController(inMemory: true) }()
 
@@ -34,7 +41,10 @@ final class PersistenceController {
                                              managedObjectModel: Self.model)
 
         if inMemory {
-            c.persistentStoreDescriptions.first!.url = URL(fileURLWithPath: "/dev/null")
+            let desc = c.persistentStoreDescriptions.first!
+            desc.url = URL(fileURLWithPath: "/dev/null")
+            // A scratch store never mirrors to iCloud
+            desc.cloudKitContainerOptions = nil
         } else {
             let baseURL = NSPersistentContainer.defaultDirectoryURL()
 

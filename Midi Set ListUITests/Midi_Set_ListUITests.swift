@@ -27,7 +27,18 @@ final class Midi_Set_ListUITests: XCTestCase {
     private func openTab(_ name: String) {
         let id = "tab-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))"
         let byID = app.descendants(matching: .any).matching(identifier: id).firstMatch
-        if byID.waitForExistence(timeout: 5) { byID.tap(); return }
+        if byID.waitForExistence(timeout: 5), byID.isHittable { byID.tap(); return }
+
+        // iPad: when the tabs don't fit, the floating tab bar pages sideways, and tabs past
+        // its edge aren't in the accessibility tree until it's paged to them.
+        for pager in ["Next Page", "Previous Page"] {
+            for _ in 0..<4 {
+                let page = app.buttons[pager].firstMatch
+                guard page.exists, page.isHittable else { break }
+                page.tap()
+                if byID.waitForExistence(timeout: 1), byID.isHittable { byID.tap(); return }
+            }
+        }
 
         // Older iOS: tab bar buttons match by label.
         let byLabel = app.buttons[name].firstMatch
@@ -46,7 +57,12 @@ final class Midi_Set_ListUITests: XCTestCase {
     }
 
     @MainActor
-    func testLaunchesToPerform() throws {
+    func testLaunchesToSetListsThenOpensPerform() throws {
+        // The app opens on Set Lists (AppNavigation.selectedTab); Perform is one tap away.
+        let setListsTab = app.descendants(matching: .any).matching(identifier: "tab-set-lists").firstMatch
+        XCTAssertTrue(setListsTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(setListsTab.isSelected, "Didn't launch to Set Lists")
+        openTab("Perform")
         // The Play button at the bottom of PerformSetListPicker is more stable than
         // navigationBars["Perform"] under iOS 26's Liquid Glass navigation rendering.
         XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 10))
@@ -67,7 +83,10 @@ final class Midi_Set_ListUITests: XCTestCase {
     func testBandSettingsListBuiltInRoles() throws {
         openTab("Settings")
         let bandRow = app.descendants(matching: .any).matching(identifier: "settings-band-row").firstMatch
-        XCTAssertTrue(bandRow.waitForExistence(timeout: 8), "Band row not found in Settings")
+        // The Band row is below the fold on taller layouts (iPad): scroll until it's on screen.
+        _ = bandRow.waitForExistence(timeout: 3)
+        for _ in 0..<8 where !(bandRow.exists && bandRow.isHittable) { app.swipeUp() }
+        XCTAssertTrue(bandRow.exists && bandRow.isHittable, "Band row not found in Settings")
         bandRow.tap()
         // Title text is reliable; navigationBars["Band"] may not resolve on iOS 26.
         XCTAssertTrue(app.staticTexts["Band"].firstMatch.waitForExistence(timeout: 5))
@@ -80,6 +99,7 @@ final class Midi_Set_ListUITests: XCTestCase {
 
     @MainActor
     func testLiveFollowSheetOpens() throws {
+        openTab("Perform")   // Live Follow is in Perform's toolbar; the app opens on Set Lists
         // iOS 26 toolbar items may have type Cell rather than Button; search all descendants.
         let band = app.descendants(matching: .any).matching(identifier: "live-follow").firstMatch
         XCTAssertTrue(band.waitForExistence(timeout: 10))

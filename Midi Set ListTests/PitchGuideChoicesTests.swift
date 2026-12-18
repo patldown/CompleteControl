@@ -14,11 +14,11 @@ import Foundation
 @MainActor
 struct PitchGuideChoicesTests {
 
-    @Test func defaultsAreNaturalTightALittleAllTheWay() {
+    @Test func defaultsAreNaturalLooseALittleMostly() {
         let p = PitchGuideParams()
-        #expect(p.tuneSpeed == .naturalTight)
+        #expect(p.tuneSpeed == .naturalLoose)
         #expect(p.tuneFlex == .aLittle)
-        #expect(p.tuneAmount == .allTheWay)
+        #expect(p.tuneAmount == .mostly)
         #expect(p.matchesChoices && !p.customCorrection)
     }
 

@@ -1500,8 +1500,11 @@ struct PitchGuideParams: Codable, Equatable {
             // but no longer matches any, snap to the nearest ones rather than showing blank pickers.
             if !customCorrection && !matchesChoices { snapToChoices() }
         } else if retuneSpeed == 50 && tolerance == 10 && amount == 100 && humanize == 0 {
-            // Saved before the choices, on the old defaults: move to the nearest choices
+            // Saved before the choices, on the old defaults: move to the nearest choices.
+            // Flex is set outright: tolerance 10 / humanize 0 is exactly as near Locked as
+            // A Little, and the old default was never meant to sound locked.
             snapToChoices()
+            tuneFlex = .aLittle
         } else {
             // Hand-set before the choices: keep the exact values, shown as sliders
             customCorrection = !matchesChoices
