@@ -91,13 +91,30 @@ struct AssistantSheet: View {
                 .padding(.horizontal, 32)
 
             VStack(alignment: .leading, spacing: 8) {
-                suggestionChip("Hide the snapshot strip")
-                suggestionChip("Show the Activity tab")
-                suggestionChip("Hide metronome and show the activity tab")
+                ForEach(suggestions, id: \.self) { suggestionChip($0) }
             }
             .padding(.top, 8)
         }
         .padding()
+    }
+
+    /// Starters for the tab the Assistant was opened from, within what it can do:
+    /// build set lists, set mix levels, and show or hide parts of the app
+    private var suggestions: [String] {
+        switch currentTab {
+        case "setlists", "songs":
+            ["Build a set list for a 45-minute gig",
+             "Make an upbeat opening set from my songs",
+             "Show the Activity tab"]
+        case "routing":
+            ["Set mix levels for a quiet acoustic room",
+             "Set mix levels for a loud band",
+             "Hide the reference track on Perform"]
+        default:
+            ["Build a set list for a 45-minute gig",
+             "Hide the metronome on Perform",
+             "Show the Activity tab"]
+        }
     }
 
     private func suggestionChip(_ text: String) -> some View {

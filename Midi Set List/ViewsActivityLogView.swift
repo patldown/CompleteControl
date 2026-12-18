@@ -12,6 +12,7 @@ struct ActivityLogView: View {
 
     @State private var filter: Filter = .all
     @State private var savingEntry: ActivityLog.Entry?
+    @State private var confirmingClear = false
 
     @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
     @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
@@ -77,11 +78,17 @@ struct ActivityLogView: View {
             .navigationTitle("Activity")
             .offlineStatusBadge()
             .performShortcut()
-            .navigationBarTitleDisplayMode(.inline)
+            // Large, like every other tab's main screen
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear") { log.clear() }
+                    Button("Clear") { confirmingClear = true }
                         .disabled(log.entries.isEmpty)
+                        .confirmationDialog("Clear the activity log?", isPresented: $confirmingClear,
+                                            titleVisibility: .visible) {
+                            Button("Clear \(log.entries.count) Message\(log.entries.count == 1 ? "" : "s")",
+                                   role: .destructive) { log.clear() }
+                        }
                 }
             }
             .sheet(item: $savingEntry) { entry in

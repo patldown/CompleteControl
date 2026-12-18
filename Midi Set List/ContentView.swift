@@ -24,6 +24,8 @@ struct ContentView: View {
     /// The user's own arrangement of the iPad sidebar and tab bar
     @AppStorage("tabViewCustomization") private var tabCustomization: TabViewCustomization
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The tab open when the app last closed, reopened at launch
+    @SceneStorage("selectedTab") private var savedTab = AppTab.setLists
 
     private struct PendingImport: Identifiable {
         let id = UUID()
@@ -119,6 +121,11 @@ struct ContentView: View {
                     .padding(.bottom, 60)   // clear tab bar + latency bar
             }
         }
+        .onAppear {
+            // Test runs always start on the default tab
+            if !PersistenceController.isTestRun { navigation.selectedTab = savedTab }
+        }
+        .onChange(of: navigation.selectedTab) { _, tab in savedTab = tab }
         .liveFollowPrompts()
         .environment(navigation)
         .onOpenURL { url in

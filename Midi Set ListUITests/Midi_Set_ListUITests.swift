@@ -82,6 +82,10 @@ final class Midi_Set_ListUITests: XCTestCase {
     @MainActor
     func testBandSettingsListBuiltInRoles() throws {
         openTab("Settings")
+        // Settings is in pages; Band is on Band & Mixer
+        let bandPage = app.descendants(matching: .any).matching(identifier: "settings-page-band").firstMatch
+        XCTAssertTrue(bandPage.waitForExistence(timeout: 8), "Band & Mixer page not found in Settings")
+        bandPage.tap()
         let bandRow = app.descendants(matching: .any).matching(identifier: "settings-band-row").firstMatch
         // The Band row is below the fold on taller layouts (iPad): scroll until it's on screen.
         _ = bandRow.waitForExistence(timeout: 3)
