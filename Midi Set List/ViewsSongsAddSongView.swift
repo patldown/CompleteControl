@@ -26,6 +26,7 @@ struct AddSongView: View {
     @State private var selectedTemplate: MIDICommandTemplate?
     @State private var showingTemplates = false
     @State private var showingGenrePicker = false
+    @FocusState private var nameFocused: Bool
 
     @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
     
@@ -39,6 +40,7 @@ struct AddSongView: View {
                         field("Name") {
                             TextField("Song Name", text: $name)
                                 .font(.headline)
+                                .focused($nameFocused)
                         }
                         field("Artist") {
                             TextField("Optional", text: $artist)
@@ -141,6 +143,7 @@ struct AddSongView: View {
                     }
                 }
             }
+            .onAppear { nameFocused = true }
             .navigationTitle("Add Song")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

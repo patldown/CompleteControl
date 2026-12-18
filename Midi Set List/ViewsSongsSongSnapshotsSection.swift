@@ -63,6 +63,16 @@ struct SongSnapshotsSection<Content: View>: View {
                 }
                 Text("\(song.snapshotCount) of \(Song.maxSnapshots)")
                     .foregroundStyle(.secondary)
+                // The same options as long-pressing a card, where people can see them
+                Menu {
+                    chipMenu(selected, count: song.commands(inSnapshot: selected).count)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .imageScale(.large)
+                }
+                .foregroundStyle(.tint)
+                .padding(.leading, 6)
+                .accessibilityLabel("Options for \(song.snapshotName(selected))")
             }
         } footer: {
             Text(footerOverride ?? footerText)
@@ -132,10 +142,7 @@ struct SongSnapshotsSection<Content: View>: View {
     }
 
     private var footerText: String {
-        var text = "Tap a snapshot to see its commands. Long-press it to rename, duplicate, delete or learn its MIDI pedal. Commands send top to bottom; drag to reorder."
-        if !song.canAddSnapshot && song.snapshotCount < Song.maxSnapshots {
-            text += " Add something to Snapshot 1 to unlock more snapshots."
-        }
+        var text = "Tap a snapshot to see its commands; ••• or a long-press for its options. Commands send top to bottom; drag to reorder."
         if remote.isEnabled {
             text += " MIDI: \(remote.snapshotRangeLabel) on \(remote.receiveChannelLabel)."
         }
@@ -247,8 +254,15 @@ struct SongSnapshotsSection<Content: View>: View {
                 selected = index
             }
         } label: {
-            Label("Add", systemImage: "plus")
-                .font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Add", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
+                // Say why it's greyed out, right where it is
+                if !song.canAddSnapshot {
+                    Text("Fill \(song.snapshotName(0)) first")
+                        .font(.caption2)
+                }
+            }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .frame(minHeight: 44)

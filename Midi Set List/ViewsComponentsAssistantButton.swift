@@ -2,8 +2,8 @@
 //  AssistantButton.swift
 //  Midi Set List
 //
-//  A floating AI assistant button that lives in ContentView's overlay.
-//  Tapping it opens a sheet where the user can type a request. Multi-action
+//  The AI Assistant sheet, opened from the Assistant button in each tab's toolbar
+//  (AssistantToolbarButton). The user types a request; multi-action
 //  requests are detected and split before classifying each sub-request
 //  individually, matching the BulkRequestPlanner pattern used in macro chat.
 //
@@ -11,35 +11,8 @@
 import CoreData
 import SwiftUI
 
-// MARK: - Floating button
-
-struct AssistantButton: View {
-    @State private var showingSheet = false
-    @Environment(AppNavigation.self) private var navigation: AppNavigation?
-    @ObservedObject private var ai = AISettings.shared
-
-    var body: some View {
-        if ai.anyAIAvailable {
-            Button {
-                showingSheet = true
-            } label: {
-                Image(systemName: "wand.and.stars")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(Color.accentColor, in: Circle())
-                    .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("AI Assistant")
-            .sheet(isPresented: $showingSheet) {
-                AssistantSheet(currentTab: navigation?.selectedTab ?? "")
-            }
-        }
-    }
-}
-
 // MARK: - Sheet
+// Opened from AssistantToolbarButton (PerformShortcut.swift) on each tab's main screen.
 
 struct AssistantSheet: View {
     let currentTab: String
@@ -118,13 +91,30 @@ struct AssistantSheet: View {
                 .padding(.horizontal, 32)
 
             VStack(alignment: .leading, spacing: 8) {
-                suggestionChip("Hide the snapshot strip")
-                suggestionChip("Show the Activity tab")
-                suggestionChip("Hide metronome and show the activity tab")
+                ForEach(suggestions, id: \.self) { suggestionChip($0) }
             }
             .padding(.top, 8)
         }
         .padding()
+    }
+
+    /// Starters for the tab the Assistant was opened from, within what it can do:
+    /// build set lists, set mix levels, and show or hide parts of the app
+    private var suggestions: [String] {
+        switch currentTab {
+        case "setlists", "songs":
+            ["Build a set list for a 45-minute gig",
+             "Make an upbeat opening set from my songs",
+             "Show the Activity tab"]
+        case "routing":
+            ["Set mix levels for a quiet acoustic room",
+             "Set mix levels for a loud band",
+             "Hide the reference track on Perform"]
+        default:
+            ["Build a set list for a 45-minute gig",
+             "Hide the metronome on Perform",
+             "Show the Activity tab"]
+        }
     }
 
     private func suggestionChip(_ text: String) -> some View {

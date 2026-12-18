@@ -78,6 +78,7 @@ struct HelpTopic: Identifiable {
     let sections: [HelpSection]
 
     static let all: [HelpTopic] = [
+        gettingStartedTopic,
         performTopic,
         midiClockTopic,
         bluetoothMIDITopic,
@@ -106,6 +107,31 @@ struct HelpItem: Identifiable {
 }
 
 // MARK: - Topics
+
+private let gettingStartedTopic = HelpTopic(
+    title: "Getting Started",
+    subtitle: "From your first song to your first gig",
+    icon: "flag.checkered",
+    color: .blue,
+    sections: [
+        HelpSection(title: "Try it first", icon: "sparkles", items: [
+            HelpItem("Sample set",
+                     "With no set lists yet, Set Lists offers Try a Sample Set: three songs with tempos, keys, snapshots and a chart. Play it in Perform to see how everything fits, then edit or delete it."),
+        ]),
+        HelpSection(title: "Your first set", icon: "list.number", items: [
+            HelpItem("1. Add your gear",
+                     "Connect MIDI gear by cable or in Connections › Pair Bluetooth MIDI Device. Add instruments in Devices to build macros you can reuse across songs."),
+            HelpItem("2. Add songs",
+                     "In Songs, tap + and give each song its name, tempo and key. Add lyrics or sheet music under Charts & Parts."),
+            HelpItem("3. Fill the snapshots",
+                     "A song's snapshots are the changes you make during it: Intro, Verse, Solo. Put commands or macros in Snapshot 1; it's sent when the song loads. Then add more."),
+            HelpItem("4. Make a set list",
+                     "In Set Lists, tap +, name the set and add songs in the order you'll play them."),
+            HelpItem("5. Play it",
+                     "Tap Play Set on the set list, or pick it in Perform and tap Play. Step through songs with Previous and Next, a MIDI foot controller or page-turner pedals."),
+        ]),
+    ]
+)
 
 private let performTopic = HelpTopic(
     title: "Perform, Snapshots & Foot Controllers",

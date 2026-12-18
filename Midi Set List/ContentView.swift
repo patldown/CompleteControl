@@ -19,10 +19,23 @@ struct ContentView: View {
     @AppStorage("showTabConnections") private var showTabConnections = true
     @AppStorage("showTabActivity")    private var showTabActivity    = true
     @AppStorage("showTabHelp")        private var showTabHelp        = true
+    /// CPU / RAM readout, for diagnosing audio dropouts. Off unless turned on in Settings.
+    @AppStorage("showSystemStats")    private var showSystemStats    = false
+    /// The user's own arrangement of the iPad sidebar and tab bar
+    @AppStorage("tabViewCustomization") private var tabCustomization: TabViewCustomization
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The tab open when the app last closed, reopened at launch
+    @SceneStorage("selectedTab") private var savedTab = AppTab.setLists
 
     private struct PendingImport: Identifiable {
         let id = UUID()
         let archive: DataArchive
+    }
+
+    /// iPad's floating tab bar fits about five tabs, so setup and reference tabs live in the
+    /// sidebar there (the user can drag them into the bar). iPhone shows every tab as before.
+    private var setupTabVisibility: Visibility {
+        sizeClass == .regular ? .hidden : .automatic
     }
 
     var body: some View {
@@ -30,68 +43,89 @@ struct ContentView: View {
             Tab("Perform", systemImage: "play.circle", value: "perform") {
                 PerformView()
             }
+            .customizationID("tab.perform")
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
             .accessibilityIdentifier("tab-perform")
 
             if routingStore.isExternalInterfaceConnected {
                 Tab("Routing", systemImage: "slider.horizontal.3", value: "routing") {
                     RoutingView()
                 }
+                .customizationID("tab.routing")
                 .accessibilityIdentifier("tab-routing")
             }
 
             Tab("Set Lists", systemImage: "list.bullet", value: "setlists") {
                 SetListsView()
             }
+            .customizationID("tab.setlists")
             .accessibilityIdentifier("tab-set-lists")
 
             Tab("Songs", systemImage: "music.note.list", value: "songs") {
                 SongsLibraryView()
             }
+            .customizationID("tab.songs")
             .accessibilityIdentifier("tab-songs")
 
-            if showTabDevices {
-                Tab("Devices", systemImage: "pianokeys", value: "devices") {
-                    DeviceLibraryView()
+            TabSection("Setup") {
+                if showTabDevices {
+                    Tab("Devices", systemImage: "pianokeys", value: "devices") {
+                        DeviceLibraryView()
+                    }
+                    .customizationID("tab.devices")
+                    .defaultVisibility(setupTabVisibility, for: .tabBar)
+                    .accessibilityIdentifier("tab-devices")
                 }
-                .accessibilityIdentifier("tab-devices")
-            }
 
-            if showTabConnections {
-                Tab("Connections", systemImage: "cable.connector", value: "connections") {
-                    ConnectionsView()
+                if showTabConnections {
+                    Tab("Connections", systemImage: "cable.connector", value: "connections") {
+                        ConnectionsView()
+                    }
+                    .customizationID("tab.connections")
+                    .defaultVisibility(setupTabVisibility, for: .tabBar)
+                    .accessibilityIdentifier("tab-connections")
                 }
-                .accessibilityIdentifier("tab-connections")
-            }
 
-            if showTabActivity {
-                Tab("Activity", systemImage: "waveform", value: "activity") {
-                    ActivityLogView()
+                if showTabActivity {
+                    Tab("Activity", systemImage: "waveform", value: "activity") {
+                        ActivityLogView()
+                    }
+                    .customizationID("tab.activity")
+                    .defaultVisibility(setupTabVisibility, for: .tabBar)
+                    .accessibilityIdentifier("tab-activity")
                 }
-                .accessibilityIdentifier("tab-activity")
-            }
 
-            if showTabHelp {
-                Tab("Help", systemImage: "questionmark.circle", value: "help") {
-                    HelpView()
+                if showTabHelp {
+                    Tab("Help", systemImage: "questionmark.circle", value: "help") {
+                        HelpView()
+                    }
+                    .customizationID("tab.help")
+                    .defaultVisibility(setupTabVisibility, for: .tabBar)
+                    .accessibilityIdentifier("tab-help")
                 }
-                .accessibilityIdentifier("tab-help")
             }
+            .customizationID("section.setup")
 
             Tab("Settings", systemImage: "gear", value: "settings") {
                 SettingsView()
             }
+            .customizationID("tab.settings")
             .accessibilityIdentifier("tab-settings")
         }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabViewCustomization($tabCustomization)
         .overlay(alignment: .bottomLeading) {
-            SystemStatsView()
-                .padding(.leading, 8)
-                .padding(.bottom, 60)   // clear tab bar + latency bar
+            if showSystemStats {
+                SystemStatsView()
+                    .padding(.leading, 8)
+                    .padding(.bottom, 60)   // clear tab bar + latency bar
+            }
         }
-        .overlay(alignment: .bottomTrailing) {
-            AssistantButton()
-                .padding(.trailing, 16)
-                .padding(.bottom, 60)   // clear tab bar + latency bar
+        .onAppear {
+            // Test runs always start on the default tab
+            if !PersistenceController.isTestRun { navigation.selectedTab = savedTab }
         }
+        .onChange(of: navigation.selectedTab) { _, tab in savedTab = tab }
         .liveFollowPrompts()
         .environment(navigation)
         .onOpenURL { url in

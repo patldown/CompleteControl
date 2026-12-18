@@ -60,7 +60,7 @@ struct DeviceLibraryView: View {
                 if ai.isAvailable(.libraryChat) {
                     ToolbarItem(placement: .primaryAction) {
                         Button { showingLibraryChat = true } label: {
-                            Image(systemName: "wand.and.stars")
+                            IconTitleLabel("Ask AI", systemImage: "sparkles")
                                 .foregroundStyle(ai.offlineMode ? Color.offlineMode : .accentColor)
                                 .offlineModeDot(ai.offlineMode)
                         }

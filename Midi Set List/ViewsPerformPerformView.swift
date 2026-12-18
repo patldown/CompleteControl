@@ -41,6 +41,7 @@ private struct PerformSetListPicker: View {
 
     @State private var selectedID: NSManagedObjectID?
     @State private var showingBTMIDI = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
 
@@ -107,7 +108,11 @@ private struct PerformSetListPicker: View {
                 Button {
                     showingBTMIDI = true
                 } label: {
-                    Label("Bluetooth MIDI", systemImage: "wave.3.right")
+                    if sizeClass == .regular {
+                        IconTitleLabel("Bluetooth MIDI", systemImage: "wave.3.right")
+                    } else {
+                        Label("Bluetooth MIDI", systemImage: "wave.3.right")
+                    }
                 }
             }
         }
@@ -184,10 +189,36 @@ private struct PracticeRecordSection: View {
     var body: some View {
         Section {
             if store.channels.isEmpty {
-                Text("No channels configured in Routing.")
+                // Nothing to record yet: say what to do, without controls that can't work
+                Text(store.isExternalInterfaceConnected
+                     ? "Add channels in the Routing tab to record rehearsals."
+                     : "Connect an audio interface to record rehearsals.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
+                recordControls
+            }
+        } header: {
+            Text("Capture")
+        } footer: {
+            if !store.channels.isEmpty {
+                if !engine.isRunning {
+                    Text("Turn Audio on in the Routing tab to record.")
+                } else if recorder.armedChannels.isEmpty {
+                    Text("Arm at least one channel above.")
+                }
+            }
+        }
+        .onAppear {
+            // Default: arm all channels so you can just tap Record without manual setup
+            if recorder.armedChannels.isEmpty, !store.channels.isEmpty {
+                recorder.armAll(store.channels.map(\.id))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recordControls: some View {
                 ForEach(store.channels) { channel in
                     Toggle(isOn: Binding(
                         get: { recorder.isArmed(channel.id) },
@@ -196,7 +227,6 @@ private struct PracticeRecordSection: View {
                         Label(channel.displayName, systemImage: "waveform")
                     }
                 }
-            }
 
             HStack(spacing: 12) {
                 Menu {
@@ -274,21 +304,6 @@ private struct PracticeRecordSection: View {
                     }
                 }
             }
-        } header: {
-            Text("Capture")
-        } footer: {
-            if !engine.isRunning {
-                Text("Turn Audio on in the Routing tab to record.")
-            } else if recorder.armedChannels.isEmpty {
-                Text("Arm at least one channel above.")
-            }
-        }
-        .onAppear {
-            // Default: arm all channels so you can just tap Record without manual setup
-            if recorder.armedChannels.isEmpty, !store.channels.isEmpty {
-                recorder.armAll(store.channels.map(\.id))
-            }
-        }
     }
 }
 
@@ -305,6 +320,8 @@ private struct PerformPlayingView: View {
 
     @State private var showingBTMIDI = false
     @State private var showingReferencePlayer = false
+    @State private var confirmingEndSet = false
+    @ObservedObject private var band = BandSettings.shared
     /// Lyrics fill the window; the snapshot strip stays above them
     @State private var lyricsExpanded = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -325,7 +342,8 @@ private struct PerformPlayingView: View {
                 if !lyricsExpanded {
                     VStack(alignment: .leading, spacing: 8) {
                         PerformSongHeader(song: song, index: performance.songIndex, total: songs.count,
-                                          nextSongName: name(in: songs, at: performance.songIndex + 1))
+                                          nextSongName: name(in: songs, at: performance.songIndex + 1),
+                                          large: horizontalSizeClass == .regular)
                         if let error = performance.lastError {
                             errorBanner(error)
                         }
@@ -350,8 +368,16 @@ private struct PerformPlayingView: View {
                     }
                 }
 
+                // No chart to read: the snapshots get the room, as big pads
+                if showSnapshots, !lyricsExpanded, band.currentChart(for: song) == nil,
+                   song.snapshotCount > 0 {
+                    PerformSnapshotStrip(song: song, layout: .pads)
+                        .id(song.objectID)
+                        .padding(.vertical, 10)
+                    Spacer(minLength: 0)
+                } else {
                 if showSnapshots {
-                    PerformSnapshotStrip(song: song)
+                    PerformSnapshotStrip(song: song, layout: horizontalSizeClass == .regular ? .largeStrip : .strip)
                         .id(song.objectID)
                         .padding(.vertical, 10)
                 }
@@ -367,6 +393,7 @@ private struct PerformPlayingView: View {
                     .overlay {
                         if lyricsExpanded { songArrows(songs: songs) }
                     }
+                }
 
                 if !lyricsExpanded, remote.isEnabled {
                     remoteStatus
@@ -395,11 +422,17 @@ private struct PerformPlayingView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button(role: .destructive) {
-                    performance.stop()
+                    confirmingEndSet = true
                 } label: {
-                    Label("End Set", systemImage: "stop.fill")
+                    IconTitleLabel("End Set", systemImage: "stop.fill")
                 }
                 .tint(.red)
+                .confirmationDialog("End this set?", isPresented: $confirmingEndSet,
+                                    titleVisibility: .visible) {
+                    Button("End Set", role: .destructive) { performance.stop() }
+                } message: {
+                    Text("You'll go back to choosing a set list.")
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 songListMenu(songs: songs)
@@ -424,8 +457,15 @@ private struct PerformPlayingView: View {
                             performance.applyPracticeRate()
                         }
                     } label: {
-                        Label("Reference Track", systemImage: showingReferencePlayer ? "headphones.circle.fill" : "headphones.circle")
-                            .foregroundStyle(showingReferencePlayer ? Color.accentColor : .primary)
+                        let icon = showingReferencePlayer ? "headphones.circle.fill" : "headphones.circle"
+                        Group {
+                            if horizontalSizeClass == .regular {
+                                IconTitleLabel("Reference", systemImage: icon)
+                            } else {
+                                Label("Reference Track", systemImage: icon)
+                            }
+                        }
+                        .foregroundStyle(showingReferencePlayer ? Color.accentColor : .primary)
                     }
                     .accessibilityValue(showingReferencePlayer ? "On" : "Off")
                 }
@@ -464,7 +504,11 @@ private struct PerformPlayingView: View {
                 }
             }
         } label: {
-            Label("Songs", systemImage: "list.number")
+            if horizontalSizeClass == .regular {
+                IconTitleLabel("Songs", systemImage: "list.number")
+            } else {
+                Label("Songs", systemImage: "list.number")
+            }
         }
     }
 
@@ -611,12 +655,14 @@ private struct PerformSongHeader: View {
     let index: Int
     let total: Int
     var nextSongName: String? = nil
+    /// iPad: a title you can read from a mic stand
+    var large = false
     @AppStorage("performShowMetronome") private var showMetronome = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Song \(index + 1) of \(total)")
-                .font(.caption.weight(.semibold))
+                .font((large ? Font.subheadline : .caption).weight(.semibold))
                 .foregroundStyle(.secondary)
 
             // Bold title + secondary metadata, all on one line
@@ -640,8 +686,8 @@ private struct PerformSongHeader: View {
                     Text("Up next: \(next)")
                         .lineLimit(1)
                 }
-                .font(.subheadline)
-                .foregroundStyle(.tertiary)
+                .font(large ? .title3 : .subheadline)
+                .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -651,12 +697,13 @@ private struct PerformSongHeader: View {
     /// regular+secondary at the same size. Built with AttributedString so each
     /// segment keeps its own styling without using the deprecated Text + operator.
     private var compactInfoLine: Text {
+        let size: Font = large ? .largeTitle : .title3
         var result = AttributedString(song.name)
-        result.font = .title3.bold()
+        result.font = size.bold()
 
         func secondary(_ s: String) -> AttributedString {
             var a = AttributedString(s)
-            a.font = .title3
+            a.font = large ? .title2 : .title3
             a.foregroundColor = Color.secondary
             return a
         }
@@ -690,10 +737,28 @@ private struct PerformSongHeader: View {
 /// One scrolling row of compact snapshot cards. Selecting a snapshot — by tap or MIDI
 /// pedal — scrolls so the next card is in view too, so you can see what's coming.
 private struct PerformSnapshotStrip: View {
+    enum Layout {
+        /// iPhone: one row of compact cards
+        case strip
+        /// iPad: one row of bigger cards
+        case largeStrip
+        /// No chart to read: a grid of big pads that fills the screen
+        case pads
+    }
+
     @Environment(PerformanceSession.self) private var performance
     @ObservedObject var song: Song
+    var layout: Layout = .strip
     @ObservedObject private var remote = MIDIRemoteSettings.shared
     @State private var flashingIndex: Int? = nil
+
+    private var cardWidth: CGFloat? {
+        switch layout {
+        case .strip: 128
+        case .largeStrip: 176
+        case .pads: nil
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -703,7 +768,22 @@ private struct PerformSnapshotStrip: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
             }
-            strip
+            if layout == .pads { pads } else { strip }
+        }
+    }
+
+    private var pads: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 14)], spacing: 12) {
+                    ForEach(0..<song.snapshotCount, id: \.self) { index in
+                        snapshotButton(index, proxy: proxy)
+                            .id(index)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .onChange(of: performance.activeSnapshot) { _, new in flash(new) }
         }
     }
 
@@ -778,16 +858,20 @@ private struct PerformSnapshotStrip: View {
                             .opacity(0.8)
                     }
                 }
+                if layout == .pads { Spacer(minLength: 0) }
                 Text(song.snapshotName(index))
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+                    .font(layout == .strip ? .subheadline.weight(.semibold)
+                          : layout == .largeStrip ? .headline : .title2.weight(.bold))
+                    .lineLimit(layout == .pads ? 2 : 1)
                 Text(count == 0 ? "Empty" : "\(count) command\(count == 1 ? "" : "s")")
-                    .font(.caption2)
+                    .font(layout == .pads ? .subheadline : .caption2)
                     .opacity(0.8)
             }
             .foregroundStyle(isActive ? Color.white : Color.primary)
-            .frame(width: 128, alignment: .topLeading)
-            .padding(8)
+            .frame(width: cardWidth, alignment: .topLeading)
+            .frame(maxWidth: layout == .pads ? .infinity : nil,
+                   minHeight: layout == .pads ? 150 : nil, alignment: .topLeading)
+            .padding(layout == .pads ? 14 : 8)
             .background(isActive ? activeColor : Color(.secondarySystemBackground),
                         in: RoundedRectangle(cornerRadius: 10))
             .overlay(

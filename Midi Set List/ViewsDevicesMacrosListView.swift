@@ -55,7 +55,7 @@ struct MacrosListView: View {
             if ai.isAvailable(.macroChat) {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showingChatView = true } label: {
-                        Image(systemName: "wand.and.stars")
+                        IconTitleLabel("Generate", systemImage: "sparkles")
                             .foregroundStyle(ai.offlineMode ? Color.offlineMode : .accentColor)
                             .offlineModeDot(ai.offlineMode)
                     }

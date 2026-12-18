@@ -26,43 +26,127 @@ struct SettingsView: View {
 
     @AppStorage("showMIDIFeatures") private var showMIDIFeatures = true
     @AppStorage("showOSCFeatures")  private var showOSCFeatures  = true
+    @AppStorage("showSystemStats")  private var showSystemStats  = false
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var page: SettingsPage?
+
+    /// Settings come in pages, so each one is short: a list of pages beside the open one
+    /// on iPad, a list you drill into on iPhone.
+    enum SettingsPage: String, CaseIterable, Identifiable {
+        case perform, midi, band, songs, appearance, ai, backup
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .perform:    "Perform"
+            case .midi:       "MIDI & Pedals"
+            case .band:       "Band & Mixer"
+            case .songs:      "New Songs"
+            case .appearance: "Tabs & Features"
+            case .ai:         "AI"
+            case .backup:     "Backup"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .perform:    "play.circle"
+            case .midi:       "pianokeys"
+            case .band:       "person.3"
+            case .songs:      "music.note"
+            case .appearance: "square.grid.2x2"
+            case .ai:         "sparkles"
+            case .backup:     "externaldrive"
+            }
+        }
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                tabVisibilitySection
-                performScreenSection
-                featureVisibilitySection
-                midiSection
-                if showOSCFeatures {
-                    mixerLinkSection
-                }
-                bandSection
-                lyricsSection
-                metronomeSection
-                newSongsSection
-                if ai.anyAIAvailable {
-                    offlineModeSection
-                    apiKeysSection
-                    taskRoutingSection
-                    siriShortcutsSection
-                    activeProvidersSection
-                    // Spending only applies to paid providers
-                    if ai.hasOpenAIKey || ai.hasAnthropicKey || !AICostLedger.shared.days.isEmpty {
-                        AICostSection()
+        NavigationSplitView {
+            List(selection: $page) {
+                ForEach(SettingsPage.allCases) { page in
+                    NavigationLink(value: page) {
+                        Label(page.title, systemImage: page.systemImage)
                     }
-                } else {
-                    // No Apple Intelligence and no keys — only show how to turn AI on
-                    aiUnavailableSection
-                    apiKeysSection
+                    .accessibilityIdentifier("settings-page-\(page.rawValue)")
                 }
-                BackupSection()
             }
-            .animation(.default, value: ai.offlineMode)
             .navigationTitle("Settings")
             .offlineStatusBadge()
             .performShortcut()
             .navigationBarTitleDisplayMode(.large)
+        } detail: {
+            NavigationStack {
+                if let page {
+                    List { content(for: page) }
+                        .animation(.default, value: ai.offlineMode)
+                        .readableListWidth()
+                        .navigationTitle(page.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                } else {
+                    ContentUnavailableView("Settings", systemImage: "gear",
+                                           description: Text("Choose a page on the left."))
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .onAppear {
+            // Side by side, open the first page rather than an empty pane
+            if sizeClass == .regular, page == nil { page = .perform }
+        }
+    }
+
+    @ViewBuilder
+    private func content(for page: SettingsPage) -> some View {
+        switch page {
+        case .perform:
+            performScreenSection
+            lyricsSection
+            metronomeSection
+        case .midi:
+            midiSection
+        case .band:
+            bandSection
+            if showOSCFeatures {
+                mixerLinkSection
+            }
+        case .songs:
+            newSongsSection
+        case .appearance:
+            tabVisibilitySection
+            featureVisibilitySection
+            diagnosticsSection
+        case .ai:
+            if ai.anyAIAvailable {
+                offlineModeSection
+                apiKeysSection
+                taskRoutingSection
+                siriShortcutsSection
+                activeProvidersSection
+                // Spending only applies to paid providers
+                if ai.hasOpenAIKey || ai.hasAnthropicKey || !AICostLedger.shared.days.isEmpty {
+                    AICostSection()
+                }
+            } else {
+                // No Apple Intelligence and no keys — only show how to turn AI on
+                aiUnavailableSection
+                apiKeysSection
+            }
+        case .backup:
+            BackupSection()
+        }
+    }
+
+    // MARK: - Diagnostics
+
+    private var diagnosticsSection: some View {
+        Section {
+            Toggle(isOn: $showSystemStats) { Label("CPU & Memory Readout", systemImage: "gauge.with.dots.needle.33percent") }
+        } header: {
+            Text("Diagnostics")
+        } footer: {
+            Text("Shows this app's CPU and memory use in a corner, for tracking down audio dropouts.")
         }
     }
 
@@ -77,7 +161,7 @@ struct SettingsView: View {
         } header: {
             Text("Tabs")
         } footer: {
-            Text("Hide tabs you don't use. Perform, Set Lists, Songs, and Settings are always visible.")
+            Text("Hide tabs you don't use. Perform, Set Lists, Songs and Settings always show. On iPad, Edit in the sidebar chooses which tabs sit in the tab bar.")
         }
     }
 
@@ -91,7 +175,7 @@ struct SettingsView: View {
         } header: {
             Text("Perform Screen")
         } footer: {
-            Text("Hide sections you don't use while performing. The Metronome row appears on songs with a BPM; Reference Track is the Apple Music player; Snapshot Strip sends MIDI commands.")
+            Text("Hide what you don't use on stage. Metronome shows on songs with a BPM.")
         }
     }
 
@@ -99,12 +183,12 @@ struct SettingsView: View {
 
     private var featureVisibilitySection: some View {
         Section {
-            Toggle(isOn: $showMIDIFeatures) { Label("MIDI Features", systemImage: "pianokeys.fill") }
+            Toggle(isOn: $showMIDIFeatures) { Label("MIDI Features", systemImage: "pianokeys.inverse") }
             Toggle(isOn: $showOSCFeatures)  { Label("OSC / Mixer Features", systemImage: "slider.vertical.3") }
         } header: {
             Text("Features")
         } footer: {
-            Text("Turn off categories you don't use. MIDI hides MIDI clock and channel-control settings. OSC hides the Mixer Link. Snapshot commands are hidden when both are off.")
+            Text("Turn off what you don't use. With both off, songs hide their snapshot commands.")
         }
     }
 
@@ -227,7 +311,7 @@ struct SettingsView: View {
         } header: {
             Text("Metronome")
         } footer: {
-            Text("Songs marked Click Track start the click when they load in Perform; Just Count In plays one bar and stops. The Click button on Perform starts it on any song with a BPM, joining MIDI clock's bars when that's running. Turn Click Sound off to see just the beat. For an in-ear click use a wired connection — headphone jack or a USB / Lightning audio interface. Bluetooth and AirPlay add a delay the click can't make up for.\n\nWith a multi-channel interface, Click Output lets you send the click to a specific channel pair, or to a single channel — for example, Channel 5 for an in-ear mix — while Apple Music and other audio stay on Channels 1-2.")
+            Text("Just Count In plays one bar and stops. For an in-ear click, use a wired connection: Bluetooth and AirPlay add a delay. With a multi-channel interface, Click Output can send the click to its own channel.")
         }
     }
 
@@ -283,7 +367,7 @@ struct SettingsView: View {
             Text("Your Performance Settings")
         } footer: {
             Text(prefs.chartModeOverride == nil
-                 ? "For songs with both lyrics and sheet music, each song opens in the view you last used on it, at your last speed. Lyrics start at the largest size that fits the longest line without wrapping; size them up or down from there. Hide Chords shows just the words, for singers. These are yours alone and follow your Apple ID, so someone sharing your songs keeps their own. New songs start at the speeds above."
+                 ? "Each song reopens in the view and speed you last used. Hide Chords shows just the words, for singers. These settings are yours alone, even on shared songs."
                  : "Every song with \(prefs.chartModeOverride?.title.lowercased() ?? "") shows it. Your remembered view for each song is kept — switch back to Remember Per Song to use it again.")
         }
     }

@@ -64,7 +64,7 @@ struct SongChartsSection: View {
         } header: {
             Text("Charts & Parts")
         } footer: {
-            Text("Chart is the song's own lyrics and sheet music. Add parts for players who need something different, and pick who sees each one — share one chart between guitar and keys, give drums their own cues. Perform shows each device the parts for its roles (Settings › Band).")
+            Text("Add parts for players who need a different chart; each device shows the parts for its roles (Settings › Band).")
         }
         .sheet(item: $editing) { item in
             if let part = song.parts.first(where: { $0.id == item.id }) {
