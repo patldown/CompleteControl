@@ -14,6 +14,18 @@
 //  nothing happens; past it, correction engages and pulls Amount% of the way to the note,
 //  gliding at Retune Speed. It lets go when the singer comes back within half the
 //  tolerance, changes note, or stops singing. Humanize slows the retune on held notes.
+//  The target only moves to a neighbouring note once the voice is clearly past the halfway
+//  point (Note Hysteresis), so wide vibrato between two notes doesn't flip the target, and a
+//  few unpitched frames mid-note (a breath, a rough patch) hold the correction instead of
+//  dropping it.
+//
+//  Note centre — when Flex lets the voice move (Tolerance above 0, so not Locked), the note,
+//  the tolerance check and the amount all use the note's centre: a ~190 ms average of the
+//  pitch, smoothed again at 2 Hz, which steps over vibrato. Vibrato then rides on top of a
+//  steady correction instead of switching it on and off every swing, and in-tune vibrato
+//  passes untouched. A move of more than 90 cents held for ~40 ms is a new note: the voice
+//  itself is followed until then, and the centre restarts there. Locked (Hard, Exact) keeps
+//  following the pitch moment to moment, for the stepped tuned sound.
 //
 //  Transpose adds a fixed shift on top of the correction, through the same shifter, so
 //  tuning + transposing costs no extra latency. The Formant knob moves the voice's
@@ -27,7 +39,9 @@
 //    • Preserve Formants (PSOLA) — one-period-wide grains cut from the input every
 //      period and laid back down every period ÷ ratio. Each grain keeps its own waveform,
 //      so the voice's resonances (formants) stay put and only the pitch moves. Latency is
-//      two pitch periods (~8–17 ms for most voices).
+//      two pitch periods (~8–17 ms for most voices). With no shift at all the grains are cut
+//      exactly where they're laid down, a whole number of samples back, so the voice comes
+//      through as a clean, unaltered delay.
 //    • Off — two crossfading delay-line taps kept one detected period apart. This
 //      resamples, so formants move with the pitch (fine for small fixes). Latency is one
 //      pitch period.
@@ -76,6 +90,18 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     private static let ringSize = 8_192                 // power of two; > 2 × max period at 96 kHz
     private static let maxLag = 2_048                   // 96 kHz / 50 Hz, rounded up
     private static let hop = 256
+    /// Cents past the halfway point between two notes before the target moves to the new one
+    private static let noteHysteresisCents: Float = 20
+    /// Unpitched analysis hops (~5 ms each) held through before letting go of the correction
+    private static let dropoutHoldHops = 8
+    /// Note centre: moving-average length (s), the smoothing after it (Hz), and what counts
+    /// as a new note (semitones away, for how many hops)
+    private static let centerAverageSeconds: Float = 0.19
+    private static let centerSmoothHz: Float = 2
+    private static let centerClampSemitones: Float = 0.8
+    private static let newNoteSemitones: Float = 0.9
+    private static let newNoteHops = 8
+    private static let centerMaxLength = 64
     private let ring = UnsafeMutablePointer<Float>.allocate(capacity: ringSize)
     private let frame = UnsafeMutablePointer<Float>.allocate(capacity: maxLag * 2 + 4)
     private let squares = UnsafeMutablePointer<Float>.allocate(capacity: maxLag * 2 + 4)
@@ -83,6 +109,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     private let cmnd = UnsafeMutablePointer<Float>.allocate(capacity: maxLag + 4)
     private let ola = UnsafeMutablePointer<Float>.allocate(capacity: ringSize)      // PSOLA output sum
     private let olaWin = UnsafeMutablePointer<Float>.allocate(capacity: ringSize)   // PSOLA window sum
+    private let centerHistory = UnsafeMutablePointer<Float>.allocate(capacity: centerMaxLength)
 
     // MARK: - Audio thread state
     private(set) var sampleRate: Double = 48_000
@@ -104,6 +131,14 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     // Rolling 3-point tau history for median filter; suppresses single-hop YIN outliers
     // that would otherwise jitter PSOLA grain spacing and sound like warbling.
     private var prevTau: (Float, Float) = (200, 200)
+    // Unpitched hops in a row while a note is being corrected (see dropoutHoldHops)
+    private var unvoicedHops = 0
+    // Note centre (see header): moving average over centerHistory, then a one-pole
+    private var centerCount = 0             // 0 = restart on the next pitched hop
+    private var centerPos = 0
+    private var centerSum: Float = 0
+    private var centerMidi: Float = 0
+    private var awayHops = 0                // hops in a row far from the centre (a new note?)
 
     // Shifter
     private var period: Double = 300        // samples; last estimated (octave-guarded)
@@ -117,6 +152,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     private var psolaPrimed = false
     private var nextMark: Double = 0        // output time of the next grain's centre
     private var lastCenter: Double = 0      // input time the previous grain was cut around
+    private var lastHopPeriod: Double = 0   // period the last output hop was spaced by (0 = none yet)
     private var grainLatency: Double = 0    // samples, of the last grain laid down
     private var formantFactor: Double = 1   // input samples read per output sample within a grain
 
@@ -133,11 +169,13 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         cmnd.initialize(repeating: 0, count: Self.maxLag + 4)
         ola.initialize(repeating: 0, count: Self.ringSize)
         olaWin.initialize(repeating: 0, count: Self.ringSize)
+        centerHistory.initialize(repeating: 0, count: Self.centerMaxLength)
     }
 
     deinit {
         ring.deallocate(); frame.deallocate(); squares.deallocate()
         corr.deallocate(); cmnd.deallocate(); ola.deallocate(); olaWin.deallocate()
+        centerHistory.deallocate()
     }
 
     // MARK: - Main thread API
@@ -218,11 +256,16 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             let singing = writeIndex - lastVoicedIndex < holdSamples
             let shiftTarget: Double = onlyWhileSinging ? (singing ? 1 : 0) : 1
             shiftEnv += (shiftTarget > shiftEnv ? openCoeff : shiftCloseCoeff) * (shiftTarget - shiftEnv)
+            // Land exactly on "off" once closed, so the shifter can pass the voice through untouched
+            if shiftTarget == 0 && shiftEnv < 1e-4 { shiftEnv = 0 }
             let duckTarget = singing ? 1 : duckFloor
             duckGain += (duckTarget > duckGain ? openCoeff : duckCloseCoeff) * (duckTarget - duckGain)
 
             // Glide toward the desired correction (Retune Speed)
             correction += smoothCoeff * (desiredCents - correction)
+            // The glide back to zero never quite arrives; snap the last fraction of a cent so the
+            // ratio is exactly 1 and the grains copy the input instead of resampling it
+            if desiredCents == 0 && abs(correction) < 0.05 { correction = 0 }
             if (i & 15) == 0 {
                 ratio = exp2((Double(correction) + transposeCents * shiftEnv) / 1200)
                 // Auto on: formants stay put, then the knob moves them. Auto off: they follow
@@ -287,6 +330,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         nextMark = Double(t) + h
         lastCenter = Double(t) - 2 * h - 2
         grainLatency = 2 * h + 2
+        lastHopPeriod = 0
         psolaPrimed = true
     }
 
@@ -310,22 +354,46 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
 
             // Cut the grain stepping from the last cut by whole periods so consecutive
             // grains line up in phase (PSOLA's fundamental phase-continuity invariant).
-            let target = Double(mark - h) - span - 2
-            var center = lastCenter + ((target - lastCenter) / period).rounded() * period
-            while center + span + 2 > Double(t) { center -= period }
+            // Step by the same period the previous output hop used: the detected period can
+            // move between grains (vibrato), and stepping the cut by the new one while the
+            // grain was laid down by the old one misaligns every overlap by the difference.
+            let step = lastHopPeriod > 0 ? lastHopPeriod : period
+            // Aim a little over half a period behind the earliest readable cut, and keep
+            // stepping one period at a time while the cut stays within that margin of the aim.
+            // Without the margin and the hold, vibrato moving the grain size back and forth
+            // flipped the cut between two neighbouring periods with no shift at all: a period
+            // repeated or dropped every vibrato cycle.
+            let slack = 0.6 * period
+            let target = Double(mark - h) - span - 2 - slack
+            var center = lastCenter + ((target - lastCenter) / step).rounded() * step
+            if lastHopPeriod > 0 && abs(lastCenter + step - target) <= slack {
+                center = lastCenter + step
+            }
+            while center + span + 2 > Double(t) { center -= step }
             if center < target - 4 * period { center = target }   // lost sync (silence, new note)
+            // No shift: keep the delay a whole number of samples, so each grain is an exact copy
+            // of the input (no interpolation smearing the top end)
+            if abs(r - 1) < 1e-9 && abs(phi - 1) < 1e-9 {
+                center = nextMark - (nextMark - center).rounded()
+            }
             lastCenter = center
 
             let hD = Double(h)
-            // Chebyshev recurrence: cos((j+1)Δ) = 2cos(Δ)·cos(jΔ) - cos((j-1)Δ), Δ = π/h
+            // The grain's centre sits at nextMark, which is fractional; it's laid down from the
+            // nearest whole sample `mark`. Read and window relative to the true centre, or every
+            // grain lands up to half a sample off its neighbours and the overlaps comb-filter.
+            let frac = Double(mark) - nextMark
+            // Chebyshev recurrence: cos(x + Δ) = 2cos(Δ)·cos(x) - cos(x - Δ), Δ = π/h
             // Replaces O(h) cos() calls with one cos() per grain + O(h) multiplications.
-            let cosD = cos(Double.pi / hD)
+            let delta = Double.pi / hD
+            let cosD = cos(delta)
             let twoCosD = 2.0 * cosD
-            var cPrev = cos((-hD - 1.0) * Double.pi / hD)  // cos at j = -h-1
-            var cCurr = -1.0                                 // cos(-π) = cos(-h·Δ)
+            var cPrev = cos((-hD - 1.0 + frac) * delta)    // at j = -h-1
+            var cCurr = cos((-hD + frac) * delta)          // at j = -h
             for j in -h...h {
-                let w = 0.5 + 0.5 * cCurr
-                let x = readAbsolute(center + Double(j) * phi)
+                let jj = Double(j) + frac
+                let w = abs(jj) >= hD ? 0 : 0.5 + 0.5 * cCurr
+                let x = readAbsolute(center + jj * phi)
                 let o = (mark + j) & mask
                 ola[o] += Float(w * x)
                 olaWin[o] += Float(w)
@@ -333,9 +401,10 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
                 cPrev = cCurr
                 cCurr = cNext
             }
-            grainLatency = hD + span + 2
+            grainLatency = nextMark - center   // input-to-output delay of this grain's centre
             // Grain spacing sets the pitch; the read rate inside each grain sets the formants
             nextMark += hop
+            lastHopPeriod = period
         }
     }
 
@@ -422,7 +491,18 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             }
         }
 
-        guard foundTau > 0 else { release(); return }
+        guard foundTau > 0 else {
+            // A note being corrected rides through a few unpitched frames (a breath, a rough
+            // patch, one bad analysis) instead of letting go and grabbing the note again,
+            // which would dip the correction and come back: a wobble
+            if targetNote >= 0 && unvoicedHops < Self.dropoutHoldHops {
+                unvoicedHops += 1
+                return
+            }
+            release()
+            return
+        }
+        unvoicedHops = 0
         lastVoicedIndex = writeIndex   // in range, above the gate and clearly pitched
 
         // Parabolic interpolation for sub-sample period
@@ -473,12 +553,23 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         }
         lastMidi = midi
         detectedMidiBits.store(midi.bitPattern, ordering: .relaxed)
+        let tolerance = Float(bitPattern: toleranceBits.load(ordering: .relaxed))
+        // The pitch the note and the correction are judged on: the note's centre unless Locked
+        let pitch = tolerance > 0 ? noteCenter(midi) : midi
         guard stableHops >= requiredHops else { return }
 
         // Nearest allowed note
         let allowed = scaleMaskBits.load(ordering: .relaxed) & 0xFFF
-        let note = nearestNote(to: midi, allowed: allowed == 0 ? 0xFFF : allowed)
-        let tolerance = Float(bitPattern: toleranceBits.load(ordering: .relaxed))
+        let allowedMask = allowed == 0 ? 0xFFF : allowed
+        var note = nearestNote(to: pitch, allowed: allowedMask)
+        // Note hysteresis: stay on the current note until the voice is clearly nearer the new
+        // one, so vibrato or drift around the halfway point doesn't flip the target back and
+        // forth (each flip swings the correction by a whole step)
+        if targetNote >= 0 && note != targetNote
+            && allowedMask & (1 << UInt32(((targetNote % 12) + 12) % 12)) != 0 {
+            let margin = (abs(pitch - Float(targetNote)) - abs(pitch - Float(note))) * 100
+            if margin <= 2 * Self.noteHysteresisCents { note = targetNote }
+        }
 
         // Note-change debounce: a new candidate note must appear on 2 consecutive hops before
         // we commit. This stops the corrector from chasing alternate targets when the singer
@@ -486,7 +577,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         if note == targetNote {
             pendingNote = -1; pendingNoteHops = 0
             noteHops += 1
-            let e = targetNote >= 0 ? (Float(targetNote) - midi) * 100 : 0
+            let e = targetNote >= 0 ? (Float(targetNote) - pitch) * 100 : 0
             if engaged {
                 if abs(e) < tolerance * 0.5 { engaged = false }
             } else if abs(e) > tolerance {
@@ -496,7 +587,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             pendingNoteHops += 1
             if pendingNoteHops >= 2 {
                 targetNote = note; pendingNote = -1; pendingNoteHops = 0; noteHops = 0
-                engaged = abs((Float(note) - midi) * 100) > tolerance
+                engaged = abs((Float(note) - pitch) * 100) > tolerance
             }
         } else {
             pendingNote = note; pendingNoteHops = 1
@@ -505,7 +596,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let amount = Float(bitPattern: amountBits.load(ordering: .relaxed))
         // errorCents is always relative to the committed targetNote, not the candidate.
         // This keeps the correction steady while the debounce counts hops on a new note.
-        let errorCents = targetNote >= 0 ? (Float(targetNote) - midi) * 100 : 0
+        let errorCents = targetNote >= 0 ? (Float(targetNote) - pitch) * 100 : 0
         desiredCents = engaged ? errorCents * amount : 0
         targetMidiBits.store(Float(engaged && targetNote >= 0 ? targetNote : -1).bitPattern, ordering: .relaxed)
 
@@ -531,10 +622,45 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         targetNote = -1
         pendingNote = -1
         pendingNoteHops = 0
+        centerCount = 0
         desiredCents = 0
         smoothCoeff = 1 - exp(-1 / (Float(sampleRate) * 0.08))
         detectedMidiBits.store(Float(-1).bitPattern, ordering: .relaxed)
         targetMidiBits.store(Float(-1).bitPattern, ordering: .relaxed)
+    }
+
+    /// Feeds one pitched hop to the note centre and returns the pitch to judge the note on
+    private func noteCenter(_ midi: Float) -> Float {
+        let sr = Float(sampleRate)
+        let length = max(1, min(Self.centerMaxLength,
+                                Int((Self.centerAverageSeconds * sr / Float(Self.hop)).rounded())))
+        var restart = centerCount != length
+        if !restart && abs(midi - centerMidi) > Self.newNoteSemitones {
+            awayHops += 1
+            if awayHops >= Self.newNoteHops { restart = true }
+        } else {
+            awayHops = 0
+        }
+        if restart {
+            for i in 0..<length { centerHistory[i] = midi }
+            centerSum = midi * Float(length)
+            centerCount = length
+            centerPos = 0
+            centerMidi = midi
+            awayHops = 0
+        } else {
+            // Clamp what goes in, so an octave slip or the far side of wide vibrato only nudges
+            // the centre, while a centre that started off (on a vibrato peak) still finds its way
+            let fed = min(max(midi, centerMidi - Self.centerClampSemitones),
+                          centerMidi + Self.centerClampSemitones)
+            centerSum += fed - centerHistory[centerPos]
+            centerHistory[centerPos] = fed
+            centerPos = (centerPos + 1) % length
+        }
+        let a = 1 - exp(-2 * Float.pi * Self.centerSmoothHz * Float(Self.hop) / sr)
+        centerMidi += a * (centerSum / Float(length) - centerMidi)
+        // Mid note change: follow the voice itself until the new note settles
+        return awayHops > 0 ? midi : centerMidi
     }
 
     private func nearestNote(to midi: Float, allowed: UInt32) -> Int {

@@ -17,6 +17,10 @@ final class Midi_Set_ListUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-ui-testing"]
         app.launch()
+        // CI simulators can take well over 10 s to show the first screen; give the tab bar
+        // time to appear before any test looks for it, so a slow launch isn't a failure
+        _ = app.descendants(matching: .any).matching(identifier: "tab-perform").firstMatch
+            .waitForExistence(timeout: 30)
     }
 
     /// Taps a tab by name. iOS 26's floating tab bar no longer appears as XCUIElement.tabBar
@@ -60,7 +64,7 @@ final class Midi_Set_ListUITests: XCTestCase {
     func testLaunchesToSetListsThenOpensPerform() throws {
         // The app opens on Set Lists (AppNavigation.selectedTab); Perform is one tap away.
         let setListsTab = app.descendants(matching: .any).matching(identifier: "tab-set-lists").firstMatch
-        XCTAssertTrue(setListsTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(setListsTab.waitForExistence(timeout: 30))
         XCTAssertTrue(setListsTab.isSelected, "Didn't launch to Set Lists")
         openTab("Perform")
         // The Play button at the bottom of PerformSetListPicker is more stable than
