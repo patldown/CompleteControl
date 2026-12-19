@@ -39,6 +39,9 @@ struct RoutingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if store.isExternalInterfaceConnected {
+                    if engine.isRunning && store.isOutputOnBuiltInSpeaker {
+                        speakerWarning
+                    }
                     latencyBar
                 }
             }
@@ -50,6 +53,18 @@ struct RoutingView: View {
             .sheet(isPresented: $showingAIMix) { MixLevelsSheet() }
             .task { store.enableInputEnumeration() }
         }
+    }
+
+    /// iPadOS can keep the sound on the iPad's speaker (for example after it was picked in
+    /// Control Center); only the person can move it back from there
+    private var speakerWarning: some View {
+        Label("Sound is going to the iPad's speaker, not your interface. In Control Center, press and hold the music player, tap AirPlay and pick your interface.",
+              systemImage: "speaker.slash")
+            .font(.callout)
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
     }
 
     private var latencyBar: some View {
