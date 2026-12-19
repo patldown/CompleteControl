@@ -216,14 +216,18 @@ final class AudioRoutingEngine {
         stop()
         do {
             let session = AVAudioSession.sharedInstance()
+            // With an interface plugged in, no speaker preference: its output should be used
+            store.refreshHardwareInfo()
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+                                    options: AudioRoutingStore.sessionOptions(
+                                        externalInterface: store.isExternalInterfaceConnected))
             // A preference only: iOS may round it, so the granted size is read back below
             try? session.setPreferredIOBufferDuration(Double(bufferFrames) / max(1, session.sampleRate))
             try session.setActive(true)
             // Record from the interface itself, with every channel it has — iOS otherwise
             // hands apps 2 channels. Same for outputs, so Ch 3–4 and up exist.
-            if let port = store.externalInputPort { try? session.setPreferredInput(port) }
+            // Output too: the input preference moves a USB interface's output with it
+            store.routeToInterface()
             try? session.setPreferredInputNumberOfChannels(session.maximumInputNumberOfChannels)
             try? session.setPreferredOutputNumberOfChannels(session.maximumOutputNumberOfChannels)
             store.refreshHardwareInfo()

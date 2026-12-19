@@ -35,6 +35,8 @@ final class AudioRoutingStore {
     /// Hardware output channels on the interface (2 without one)
     private(set) var outputChannelCount: Int = 2
     private(set) var isExternalInterfaceConnected: Bool = false
+    /// An interface is plugged in, yet iPadOS is playing through the iPad's own speaker
+    private(set) var isOutputOnBuiltInSpeaker: Bool = false
 
     /// The port UID of the interface whose channel profile is currently loaded; nil = no interface
     private var loadedInterfaceUID: String? = nil
@@ -193,6 +195,10 @@ final class AudioRoutingStore {
         let routePorts = route.outputs + route.inputs + (session.availableInputs ?? [])
         let externalPort = routePorts.first { externalTypes.contains($0.portType) }
         isExternalInterfaceConnected = externalPort != nil
+        let builtIn: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver]
+        isOutputOnBuiltInSpeaker = isExternalInterfaceConnected
+            && route.outputs.contains { builtIn.contains($0.portType) }
+            && !route.outputs.contains { externalTypes.contains($0.portType) }
 
         // Load the channel profile for this interface if it changed (connect, disconnect,
         // or swap to a different device)
@@ -225,13 +231,30 @@ final class AudioRoutingStore {
         return AVAudioSession.sharedInstance().availableInputs?.first { externalTypes.contains($0.portType) }
     }
 
+    /// Options for the .playAndRecord session. With an interface plugged in there is no
+    /// speaker or Bluetooth headset preference, so iPadOS sends the output to the interface
+    /// along with the input instead of to the iPad's speaker.
+    static func sessionOptions(externalInterface: Bool) -> AVAudioSession.CategoryOptions {
+        externalInterface ? [.mixWithOthers] : [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP]
+    }
+
+    /// Points the session at the interface in both directions: preferring a USB interface's
+    /// input moves the output to it too, and any speaker override is dropped. Call with the
+    /// session in .playAndRecord.
+    func routeToInterface() {
+        let session = AVAudioSession.sharedInstance()
+        guard let port = externalInputPort else { return }
+        try? session.setPreferredInput(port)
+        try? session.overrideOutputAudioPort(.none)
+    }
+
     /// Switches the session to .playAndRecord so the interface's inputs can be listed.
     /// Skipped while the metronome is clicking so its output isn't interrupted.
     func enableInputEnumeration() {
         let session = AVAudioSession.sharedInstance()
         if !categorySupportsInput(session.category) && !Metronome.shared.isRunning {
             try? session.setCategory(.playAndRecord, mode: .default,
-                                     options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+                                     options: Self.sessionOptions(externalInterface: isExternalInterfaceConnected))
             // Skip setActive(true) when Apple Music is playing: re-activating the session
             // during a category change interrupts ApplicationMusicPlayer even with .mixWithOthers.
             // The category change alone is enough when the session is already active.
@@ -242,9 +265,7 @@ final class AudioRoutingStore {
         // Set the interface as the preferred input so iOS routes it as both input AND output —
         // this makes maximumOutputNumberOfChannels return the interface's channel count rather
         // than the iPad speaker's 2, even before the routing engine has been started.
-        if let port = externalInputPort {
-            try? session.setPreferredInput(port)
-        }
+        routeToInterface()
         refreshHardwareInfo()
         // Some interfaces (e.g. Focusrite USB) take a moment to appear in availableInputs
         // and to be reflected in maximumOutputNumberOfChannels after the category change settles.

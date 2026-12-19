@@ -87,8 +87,11 @@ final class AUv3Host {
             // playAndRecord lets us read hardware input while the metronome and
             // Apple Music keep playing. defaultToSpeaker prevents iOS routing
             // output to the earpiece when a mic/interface is active.
+            // (With an interface plugged in, it gets the output instead: see sessionOptions)
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.mixWithOthers, .defaultToSpeaker])
+                                    options: AudioRoutingStore.sessionOptions(
+                                        externalInterface: AudioRoutingStore.shared.isExternalInterfaceConnected)
+                                        .subtracting(.allowBluetoothHFP))
             try session.setActive(true)
 
             let engine = AVAudioEngine()
