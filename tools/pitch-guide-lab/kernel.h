@@ -18,7 +18,8 @@ typedef struct {
   float forceCents;  // shifter-only test: fixed correction, detection still drives the period
   int forceOn;
   int fracMark;      // keep the grain's fractional output position instead of rounding it away
-  int noLatJump;     // keep input-output delay continuous (no lattice re-snap from latency changes)
+  int noLatJump;
+  int centerPitch;   // decide and correct from the note's centre (vibrato-averaged), when Flex isn't Locked     // keep input-output delay continuous (no lattice re-snap from latency changes)
 } Fix;
 typedef struct Kernel Kernel;
 Kernel* kernel_new(double sr, Params p, Fix f);

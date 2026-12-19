@@ -69,7 +69,7 @@ int main(int argc,char** argv){
   int fixmask=atoi(argv[1]); int only=atoi(argv[2]); int oracle=argc>3?atoi(argv[3]):0; int pOnly=argc>4?atoi(argv[4]):-1; int save=argc>5;
   Fix F={0};
   if(fixmask&1)F.noteHyst=20; if(fixmask&2)F.softDeadband=1; if(fixmask&4)F.dropHoldHops=8; if(fixmask&8)F.samePitch=1;
-  if(fixmask&16)F.pitchSmooth=8; if(fixmask&32)F.snapUnity=1; if(fixmask&64)F.alignGrains=1; if(fixmask&128)F.longWindow=1; if(fixmask&256)F.perSampleRatio=1; if(fixmask&512)F.fracMark=1; if(fixmask&1024)F.noLatJump=1; if(fixmask&2048){F.forceOn=1;F.forceCents=30;} if(fixmask&4096){F.forceOn=1;F.forceCents=100;} if(fixmask&8192){F.forceOn=1;F.forceCents=-100;}
+  if(fixmask&16)F.pitchSmooth=8; if(fixmask&32)F.snapUnity=1; if(fixmask&64)F.alignGrains=1; if(fixmask&128)F.longWindow=1; if(fixmask&256)F.perSampleRatio=1; if(fixmask&512)F.fracMark=1; if(fixmask&1024)F.noLatJump=1; if(fixmask&16384)F.centerPitch=1; if(fixmask&2048){F.forceOn=1;F.forceCents=30;} if(fixmask&4096){F.forceOn=1;F.forceCents=100;} if(fixmask&8192){F.forceOn=1;F.forceCents=-100;}
   int n=(int)(SR*4); float* x=malloc(4*n); float* y=malloc(4*n); double* tc=malloc(8*n); double* tg=malloc(8*n);
   int nfmax=n/48+10; double *ci=malloc(8*nfmax),*co=malloc(8*nfmax),*ai=malloc(8*nfmax),*ao=malloc(8*nfmax); double* ctr=malloc(8*(n/48+10));
   for(int s=0;s<8;s++){ if(only>=0&&s!=only) continue; synth(&scen[s],x,n,tc,tg); g_allowed=scen[s].scale; g_oracle=oracle?tc:0;
@@ -92,7 +92,15 @@ int main(int argc,char** argv){
         for(int f=0;f<nfr+40;f++){ long si=(long)f*48+720-480; if(si<0)si=0; if(si>=n)si=n-1; ex[f]=tc[si]+sft; }
         gtrack(y,n,ex,nfr+20,go,48,1440); double bestE=1e30; int bL=0;
         for(int L=0;L<25;L++){ double m=0,e2=0; int cnt=0; for(int f=a;f<b;f++){ if(ai[f]>0.25) continue; double e=go[f]-ex[f-L]; m+=e; e2+=e*e; cnt++;} m/=cnt; e2=e2/cnt-m*m; if(e2<bestE){bestE=e2;bL=L;} }
-        double* ev=malloc(8*nfr); for(int f=a;f<b;f++) ev[f-a]=go[f]-ex[f-bL]; wcent=sqrt(bestE); wfast=bandAbove(ev,b-a,1000,12); free(ev); free(ex); free(go); }
+        double* ev=malloc(8*nfr); for(int f=a;f<b;f++) ev[f-a]=go[f]-ex[f-bL]; wcent=sqrt(bestE); wfast=bandAbove(ev,b-a,1000,12);
+        // vibrato depth (3-12 Hz rms) out/in, and output centre offset from the note (mean cents)
+        double* xo=malloc(8*nfr); double* xi=malloc(8*nfr); double off=0,offIn=0; int no=0;
+        for(int f=a;f<b;f++){ xo[f-a]=go[f]; xi[f-a]=ex[f-bL]; long si=(long)(f-bL)*48+720-480; if(si<0)si=0; off+=go[f]-tg[si]; offIn+=ex[f-bL]-tg[si]; no++; }
+        double vo=bandAbove(xo,b-a,1000,3)-0, vi=bandAbove(xi,b-a,1000,3);
+        double vo12=bandAbove(xo,b-a,1000,12), vi12=bandAbove(xi,b-a,1000,12);
+        double dO=sqrt(fmax(0,vo*vo-vo12*vo12)), dI=sqrt(fmax(0,vi*vi-vi12*vi12));
+        printf("[vib %4.0f%% off in%+5.1f out%+5.1f] ", dI>0.5?100*dO/dI:0, offIn/no, off/no);
+        free(xo); free(xi); free(ev); free(ex); free(go); }
       printf("[dev %5.2fc fast %5.2fc] ",wcent,wfast);
       printf("%-20s %-24s det%5.1fc out%3d rel%3d tog%3d nch%3d | corrFast%6.2f | pitchFast in%6.2f out%6.2f | aper in%.4f out%.4f\n",
         scen[s].name,pres[p].name,nde?sqrt(de/nde):0,outl,g_releases,g_toggles,g_noteChanges,cf,ifast,ofast,mai/nv,mao/nv);

@@ -16,6 +16,7 @@ struct Kernel {
   int formantMode, psolaPrimed; double nextMark, lastCenter, lastHopP, grainLatency, formantFactor;
   long lastVoicedIndex; double shiftEnv, duckGain;
   int dropHops; float smoothMidi;
+  float maBuf[64]; int maN, maPos; float maSum; float cen1; int jumpHops;
   float detMeter;
 };
 static double clampd(double x,double a,double b){return x<a?a:(x>b?b:x);}
@@ -53,9 +54,11 @@ static void emitGrains(Kernel* k,long t){
     double hh=fmax(k->period/phi,0.75*hop); int h=(int)lround(hh); if(h<16)h=16; if(h>MAXLAG)h=MAXLAG;
     double span=(double)h*phi; long mark=lround(k->nextMark);
     if(!(mark-h<=t)) break;
-    double target=(double)(mark-h)-span-2;
+    double slack = k->F.noLatJump ? 0.6*k->period : 0;
+    double target=(double)(mark-h)-span-2 - slack;
     double LP = (k->F.noLatJump && k->lastHopP>0) ? k->lastHopP : k->period; // step the cut lattice with the period the output hop used
     double center=k->lastCenter+round((target-k->lastCenter)/LP)*LP;
+    if(k->F.noLatJump && k->lastHopP>0 && fabs(k->lastCenter+LP-target)<=slack) center=k->lastCenter+LP;  // keep the run going while it's close enough
     while(center+span+2>(double)t) center-=LP;
     if(center<target-4*k->period) center=target;
     if(k->F.alignGrains && fabs(r-1)>0.0003){
@@ -79,7 +82,7 @@ static void emitGrains(Kernel* k,long t){
       double x=readAbs(k,center+jj*phi); long o=(mark+j)&m;
       k->ola[o]+=(float)(w*x); k->olaWin[o]+=(float)w;
     }
-    k->grainLatency=hD+span+2; k->nextMark+=hop; k->lastHopP=k->period;
+    k->grainLatency=k->nextMark-center; k->nextMark+=hop; k->lastHopP=k->period;
   }
 }
 static int nearestNote(float midi,unsigned allowed){
@@ -90,6 +93,7 @@ static int nearestNote(float midi,unsigned allowed){
 unsigned g_allowed=0xFFF;
 double* g_oracle=0; int g_releases=0,g_noteChanges=0,g_toggles=0,g_ndet=0; float g_det[200000]; long g_detAt[200000];
 static void release_(Kernel* k){
+  k->maN=0;
   if(k->targetNote>=0||k->stableHops>0) g_releases++;
   k->stableHops=0; k->lastMidi=-1; k->engaged=0; k->targetNote=-1; k->pendingNote=-1; k->pendingNoteHops=0;
   k->desiredCents=0; k->smoothCoeff=1-expf(-1/((float)k->sampleRate*0.08f)); k->detMeter=-1; k->smoothMidi=-1;
@@ -137,6 +141,19 @@ static void analyze(Kernel* k){
   if(k->F.samePitch) useMidi=69+12*log2f((sr/(float)k->period)/440);
   if(k->F.pitchSmooth){ float a2=1-expf(-(float)HOP/(sr*k->F.pitchSmooth/1000.f));
     if(k->smoothMidi<0||fabsf(useMidi-k->smoothMidi)>1.0f) k->smoothMidi=useMidi; else k->smoothMidi+=a2*(useMidi-k->smoothMidi); useMidi=k->smoothMidi; }
+  if(k->F.centerPitch && k->P.tolerance>0){
+    // Note centre: 190 ms moving average (nulls 5.3 Hz vibrato) then a 2 Hz one-pole.
+    int L=(int)lroundf(0.19f*sr/HOP); if(L>64)L=64; if(L<1)L=1;
+    int reset = k->maN==0;
+    if(!reset && fabsf(midi-k->cen1)>0.9f){ if(++k->jumpHops>=8) reset=1; } else k->jumpHops=0;  // a new note: held ~40 ms away
+    // clamp what goes into the average, so an octave slip or the far side of wide vibrato
+    // can only nudge the centre, while the centre still finds its way from a bad start
+    float fed = fminf(fmaxf(midi, k->cen1-0.8f), k->cen1+0.8f);
+    if(reset){ for(int i=0;i<L;i++) k->maBuf[i]=midi; k->maSum=midi*L; k->maN=L; k->maPos=0; k->cen1=midi; k->jumpHops=0; }
+    else { k->maSum+=fed-k->maBuf[k->maPos]; k->maBuf[k->maPos]=fed; k->maPos=(k->maPos+1)%L; }
+    float ma=k->maSum/L; float a=1-expf(-2*(float)M_PI*2.0f*HOP/sr); k->cen1+=a*(ma-k->cen1);
+    useMidi = k->jumpHops>0 ? midi : k->cen1;   // mid note change: follow the voice itself until the new note settles
+  }
   if(k->stableHops<requiredHops) return;
   float tol=k->P.tolerance;
   int note;
@@ -156,6 +173,7 @@ static void analyze(Kernel* k){
     if(tol>0){ float x=(ae-tol*0.5f)/(tol*0.5f); x=x<0?0:(x>1?1:x); s=x*x*(3-2*x); }
     k->desiredCents=err*s*k->P.amount; }
   else k->desiredCents=k->engaged? err*k->P.amount:0;
+  if(getenv("PGCEN")) fprintf(stderr,"C %ld midi %.3f use %.3f tgt %d eng %d des %.2f corr %.2f\n",k->writeIndex,midi,useMidi,k->targetNote,k->engaged,k->desiredCents,k->correction);
   float retune=k->P.retuneMs; float held=(float)(k->noteHops*HOP)/sr; if(held>0.15f) retune*=1+3*k->P.humanize;
   float tc=fmaxf(2.0f,retune/3); k->smoothCoeff=1-expf(-1/(sr*tc/1000));
 }
