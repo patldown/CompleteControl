@@ -245,7 +245,10 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
                 // envelope, shape (odd from the soft clip, even from the square), scale back
                 z[s + 4] += airEnvCoeff * (abs(h) - z[s + 4])
                 let env = z[s + 4] + 1e-6
-                let u = h / env
+                // Capped: on a sharp start after a pause (a consonant) the 10 ms envelope lags
+                // far behind and the u² term would spike past full scale. ±4 is above anything
+                // steady material reaches, so held notes sound exactly as before.
+                let u = max(-4, min(4, h / env))
                 let n = env * (tanh(2 * u) / 2 + 0.25 * u * u)
                 // Keep only the new highs (removes the low intermodulation)
                 h = c.0 * n + z[s + 2]

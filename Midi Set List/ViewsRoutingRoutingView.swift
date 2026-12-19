@@ -1493,7 +1493,9 @@ struct FXSlotEditorSheet: View {
                     case .levelRider:
                         LevelRiderEditor(params: $slot.levelRider,
                                          kernel: live(LevelRiderAudioUnit.self)?.kernel)
-                    case .optoComp, .fetComp: CompressorEditor(slot: $slot, channels: makeRoomFor)
+                    case .optoComp, .fetComp:
+                        CompressorEditor(slot: $slot, channels: makeRoomFor,
+                                         kernel: live(VintageCompressorAudioUnit.self)?.kernel)
                     case .feedbackNotch:
                         FeedbackNotchEditor(params: $slot.feedbackNotch,
                                             kernel: live(FeedbackNotchAudioUnit.self)?.kernel)
@@ -1609,6 +1611,10 @@ struct FXSlotEditorSheet: View {
                             // Same built-in type: restore params instantly via the live kernel
                             (currentLiveUnit as? ReverbAudioUnit)?.kernel.applyParams(original.reverb)
                             (currentLiveUnit as? DelayAudioUnit)?.kernel.applyParams(original.delay)
+                            (currentLiveUnit as? LevelRiderAudioUnit)?.kernel.applyParams(original.levelRider)
+                            if let k = (currentLiveUnit as? VintageCompressorAudioUnit)?.kernel {
+                                if k.model == .opto { k.applyParams(original.optoComp) } else { k.applyParams(original.fetComp) }
+                            }
                             (currentLiveUnit as? FeedbackNotchAudioUnit)?.kernel.applyParams(original.feedbackNotch)
                             (currentLiveUnit as? PitchGuideAudioUnit)?.kernel
                                 .applyParams(original.pitchGuide.resolved(songKey: AudioRoutingEngine.shared.songKey))
@@ -1953,6 +1959,8 @@ private struct LevelRiderEditor: View {
                 Slider(value: $params.gateThreshold, in: -60.0...(-20.0))
             }
         }
+        // Heard while you edit; Cancel puts the original back
+        .onChange(of: params) { kernel?.applyParams(params) }
         if showsCustom {
             Section("Output") {
                 LabeledContent("Trim: \(String(format: "%+.1f", params.outputTrim)) dB") {
@@ -1979,6 +1987,8 @@ private struct CompressorEditor: View {
     @Binding var slot: ChannelFXSlot
     /// The other channels, for the sidechain
     let channels: [MakeRoomCandidate]
+    /// The running compressor, so Amount and knob changes are heard while editing
+    let kernel: VintageCompressorKernel?
 
     enum Character: CaseIterable, Identifiable {
         case smooth, punchy
@@ -2050,8 +2060,20 @@ private struct CompressorEditor: View {
                  ? "Turning Custom Values off moves to the nearest Amount and turns the sidechain off."
                  : "Each Amount sets its own make-up gain, so the level stays about the same. Custom Values shows the knobs.")
         }
+        .onChange(of: slot.optoComp) { applyLive() }
+        .onChange(of: slot.fetComp) { applyLive() }
 
         if showsCustom { sidechainSection }
+    }
+
+    /// Amount and knob changes are heard right away; the sidechain's channels are linked on Done
+    private func applyLive() {
+        guard let kernel else { return }
+        switch (kernel.model, slot.type) {
+        case (.opto, .optoComp?): kernel.applyParams(slot.optoComp)
+        case (.fet, .fetComp?):   kernel.applyParams(slot.fetComp)
+        default: break   // Character just changed: the new engine is built with these values
+        }
     }
 
     @ViewBuilder

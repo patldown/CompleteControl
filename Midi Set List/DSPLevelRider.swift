@@ -42,10 +42,8 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
     private var envelope: Double = 0      // running mean-squared
     private var envCoeff: Double = 0      // per-sample IIR coefficient (~30 ms window)
     private var gainDB: Double = 0        // current fader position in dB
-    private var cutCoeff: Double = 0
-    private var boostCoeff: Double = 0
-    private var lastCutSpeed: Float = -1  // sentinel to force coefficient recalc
-    private var lastBoostSpeed: Float = -1
+    /// Gain applied at the end of the last buffer; each buffer glides from it to the new one
+    private var appliedGain: Float = 1
 
     // MARK: - Main thread API
 
@@ -53,8 +51,7 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
         guard sr > 0 else { return }
         sampleRate = sr
         envCoeff = 1.0 - exp(-1.0 / (sr * 0.030))  // 30 ms RMS window
-        lastCutSpeed = -1
-        lastBoostSpeed = -1
+        appliedGain = 1
     }
 
     func applyParams(_ p: LevelRiderParams) {
@@ -91,17 +88,12 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
         let inputTrimLin  = Float(pow(10.0, Double(inputTrimDB) / 20.0))
         let outputTrimLin = Float(pow(10.0, Double(outputTrimDB) / 20.0))
 
-        // Recompute smoothing coefficients only when params change (exp() is expensive)
-        if cutMs != lastCutSpeed {
-            let secs = Double(max(20, cutMs)) / 1000.0
-            cutCoeff = 1.0 - exp(-1.0 / (sampleRate * secs))
-            lastCutSpeed = cutMs
-        }
-        if boostMs != lastBoostSpeed {
-            let secs = Double(max(200, boostMs)) / 1000.0
-            boostCoeff = 1.0 - exp(-1.0 / (sampleRate * secs))
-            lastBoostSpeed = boostMs
-        }
+        // The rider moves once per buffer, so its step covers the whole buffer's time: this
+        // keeps Cut/Boost Speed the same at every buffer size (a per-sample step here made it
+        // ~frameCount× slower than the setting)
+        let blockSeconds = Double(frameCount) / sampleRate
+        let cutCoeff = 1.0 - exp(-blockSeconds / (Double(max(20, cutMs)) / 1000.0))
+        let boostCoeff = 1.0 - exp(-blockSeconds / (Double(max(200, boostMs)) / 1000.0))
 
         let ptr = UnsafeMutableAudioBufferListPointer(ioData)
         guard !ptr.isEmpty, let ch0Ptr = ptr[0].mData else { return }
@@ -123,7 +115,8 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
         levelDBBits.store(Float(measuredDB).bitPattern, ordering: .relaxed)
 
         if measuredDB < gateThreshDB {
-            gainDB *= 0.9999   // gate: drift slowly toward 0 dB, don't boost noise
+            // gate: drift slowly toward 0 dB (~26 s), don't boost noise
+            gainDB *= pow(0.9999, Double(frameCount) / 128)
         } else {
             let errorDB   = targetDB - measuredDB
             let desiredDB = max(maxCutDB, min(maxBoostDB, errorDB))
@@ -139,13 +132,16 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
         let riderLin    = Float(pow(10.0, effectiveDB / 20.0))
         let totalGain   = inputTrimLin * riderLin * outputTrimLin
 
-        // Pass 2 — apply identical gain to every channel (stereo-safe)
+        // Pass 2 — apply identical gain to every channel (stereo-safe), gliding from the last
+        // buffer's gain so the rider's steps can't be heard
+        let startGain = appliedGain
+        let gainStep  = (totalGain - startGain) / Float(max(1, frameCount))
         var outputPeak: Float = 0
         for bufIdx in 0..<ptr.count {
             guard let bPtr = ptr[bufIdx].mData else { continue }
             let samples = bPtr.assumingMemoryBound(to: Float.self)
             for i in 0..<frameCount {
-                var y = samples[i] * totalGain
+                var y = samples[i] * (startGain + gainStep * Float(i + 1))
                 if y.isNaN || y.isInfinite { y = 0 }
                 if y >  1 { y =  1 } else if y < -1 { y = -1 }
                 samples[i] = y
@@ -153,6 +149,7 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
                 if absY > outputPeak { outputPeak = absY }
             }
         }
+        appliedGain = totalGain
 
         // Publish meters — accumulate max; main thread handles display decay
         let prevIn = Float(bitPattern: inputPeakBits.load(ordering: .relaxed))
