@@ -39,6 +39,9 @@ struct RoutingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if store.isExternalInterfaceConnected {
+                    if let error = engine.lastError, !engine.isRunning {
+                        engineErrorBanner(error)
+                    }
                     if engine.isRunning && store.isOutputOnBuiltInSpeaker {
                         speakerWarning
                     }
@@ -65,6 +68,29 @@ struct RoutingView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal)
             .padding(.vertical, 8)
+    }
+
+    /// Audio couldn't start (or restart after an effect change): say so instead of going quiet
+    private func engineErrorBanner(_ error: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Audio stopped").font(.callout.weight(.semibold))
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            }
+            Spacer()
+            Button("Try Again") { Task { await engine.start() } }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(Color.red.opacity(0.12))
+        .accessibilityElement(children: .combine)
     }
 
     private var latencyBar: some View {
@@ -156,6 +182,10 @@ struct RoutingView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if store.isExternalInterfaceConnected {
+            // The key and tempo the effects follow, one tap away for songs not in a set list
+            ToolbarItem(placement: .topBarTrailing) { KeyTempoButton() }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             // A power switch with its state in words, so it can't be mistaken for Perform's play
             Button {
@@ -1624,8 +1654,10 @@ struct FXSlotEditorSheet: View {
                             onSave(original)
                         } else if slot.auv3 == nil {
                             // Same built-in type: restore params instantly via the live kernel
-                            (currentLiveUnit as? ReverbAudioUnit)?.kernel.applyParams(original.reverb)
-                            (currentLiveUnit as? DelayAudioUnit)?.kernel.applyParams(original.delay)
+                            (currentLiveUnit as? ReverbAudioUnit)?.kernel
+                                .applyParams(original.reverb.synced(bpm: AudioRoutingEngine.shared.songBPM))
+                            (currentLiveUnit as? DelayAudioUnit)?.kernel
+                                .applyParams(original.delay.synced(bpm: AudioRoutingEngine.shared.songBPM))
                             (currentLiveUnit as? LevelRiderAudioUnit)?.kernel.applyParams(original.levelRider)
                             if let k = (currentLiveUnit as? VintageCompressorAudioUnit)?.kernel {
                                 if k.model == .opto { k.applyParams(original.optoComp) } else { k.applyParams(original.fetComp) }
@@ -1775,11 +1807,7 @@ private struct ReverbEditor: View {
     @State private var showAdvanced = false
 
     private func applyToKernel(_ p: ReverbParams) {
-        var effective = p
-        if p.preDelaySync, let bpm = AudioRoutingEngine.shared.songBPM, bpm > 0 {
-            effective.preDelayMs = min(100, p.preDelaySubdivision.milliseconds(bpm: Double(bpm)))
-        }
-        kernel?.applyParams(effective)
+        kernel?.applyParams(p.synced(bpm: AudioRoutingEngine.shared.songBPM))
     }
 
     var body: some View {
@@ -1838,11 +1866,7 @@ private struct DelayEditor: View {
     @State private var showAdvanced = false
 
     private func applyToKernel(_ p: DelayParams) {
-        var effective = p
-        if p.bpmSync, let bpm = AudioRoutingEngine.shared.songBPM, bpm > 0 {
-            effective.delayTimeMs = max(1, min(2000, p.bpmSubdivision.milliseconds(bpm: Double(bpm))))
-        }
-        kernel?.applyParams(effective)
+        kernel?.applyParams(p.synced(bpm: AudioRoutingEngine.shared.songBPM))
     }
 
     var body: some View {
