@@ -1281,6 +1281,8 @@ extension ChannelFXSlot {
             let key: String
             if p.songKeyDrive, let songKey, songKey.pitchClass != nil {
                 key = "♪ \(songKey.root) \(PitchScale(songKey.scale).shortName)"
+            } else if p.songKeyDrive {
+                key = "♪ Chromatic"
             } else {
                 key = "\(p.keyName) \(p.scale.shortName)"
             }
@@ -2463,12 +2465,13 @@ private struct PitchGuideEditor: View {
                 LabeledContent("Now") {
                     Text(songKeyLabel).foregroundStyle(.secondary)
                 }
-            }
-            Picker(params.songKeyDrive ? "Fallback Key" : "Key", selection: $params.key) {
-                ForEach(0..<12, id: \.self) { Text(PitchGuideParams.noteNames[$0]).tag($0) }
-            }
-            Picker(params.songKeyDrive ? "Fallback Scale" : "Scale", selection: $params.scale) {
-                ForEach(PitchScale.allCases) { Text($0.displayName).tag($0) }
+            } else {
+                Picker("Key", selection: $params.key) {
+                    ForEach(0..<12, id: \.self) { Text(PitchGuideParams.noteNames[$0]).tag($0) }
+                }
+                Picker("Scale", selection: $params.scale) {
+                    ForEach(PitchScale.allCases) { Text($0.displayName).tag($0) }
+                }
             }
             Picker("Voice Range", selection: $params.voiceRange) {
                 ForEach(VoiceRange.allCases) { Text($0.displayName).tag($0) }
@@ -2598,7 +2601,7 @@ private struct PitchGuideEditor: View {
 
     private var songKeyLabel: String {
         guard let key = AudioRoutingEngine.shared.songKey, key.pitchClass != nil else {
-            return "No song key — using fallback"
+            return "No song key: all notes (chromatic). Set one with Key & Tempo."
         }
         return "Correcting in \(key.root) \(key.scale.rawValue)"
     }
