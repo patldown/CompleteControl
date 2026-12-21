@@ -221,8 +221,38 @@ final class AudioRoutingEngine {
 
     // MARK: - Lifecycle
 
+    /// The start (or restart) under way, if any. Starts await AUv3 plugins as they load,
+    /// so two could overlap: the second one's teardown would run before the first had
+    /// stored its engine, leaving that engine running unseen and the new one fighting it.
+    private var startTask: Task<Void, Never>?
+    /// Another start was asked for while one was under way: run once more after it
+    private var restartRequested = false
+    /// Bumped by every teardown, so a start whose engine was stopped meanwhile drops it
+    private var generation = 0
+
+    /// Starts audio, or rebuilds it with the current channels and effects. Calls made while
+    /// a start is under way wait for it and are folded into one more rebuild afterwards.
     func start() async {
-        stop()
+        if let running = startTask {
+            restartRequested = true
+            await running.value
+            return
+        }
+        let task = Task { @MainActor in
+            repeat {
+                restartRequested = false
+                await startOnce()
+            } while restartRequested
+            // Cleared in the same step as the last check, so no request can slip between
+            startTask = nil
+        }
+        startTask = task
+        await task.value
+    }
+
+    private func startOnce() async {
+        teardown()
+        let myGeneration = generation
         do {
             let session = AVAudioSession.sharedInstance()
             // With an interface plugged in, no speaker preference: its output should be used
@@ -249,6 +279,8 @@ final class AudioRoutingEngine {
             else { throw RoutingError.noOutput }
 
             await buildGraph(in: eng, stereo: stereo, hardwareIn: hardwareIn, hardwareOut: hardwareOut)
+            // Audio was turned off while plugins loaded: don't bring it back on
+            guard generation == myGeneration else { eng.stop(); teardown(); return }
             linkMakeRoom()
             eng.prepare()
             try eng.start()
@@ -264,7 +296,14 @@ final class AudioRoutingEngine {
         }
     }
 
+    /// Turns audio off. A start under way stops where it is and isn't run again.
     func stop() {
+        restartRequested = false
+        teardown()
+    }
+
+    private func teardown() {
+        generation &+= 1
         engine?.stop()
         engine = nil
         graphs = [:]
