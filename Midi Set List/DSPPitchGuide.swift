@@ -231,6 +231,9 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let ptr = UnsafeMutableAudioBufferListPointer(ioData)
         guard !ptr.isEmpty, let d0 = ptr[0].mData else { return }
         let io = d0.assumingMemoryBound(to: Float.self)
+        // Hear both sides: a stereo-linked input is corrected as its mono mix. A mono input
+        // has the same voice on both, so this is the voice exactly.
+        let right = ptr.count > 1 ? ptr[1].mData?.assumingMemoryBound(to: Float.self) : nil
         let mask = Self.ringSize - 1
 
         let autoFormants = formantsBits.load(ordering: .relaxed)
@@ -258,7 +261,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let dryFactor = 1 - wetFactor
 
         for i in 0..<frameCount {
-            let dry = io[i]
+            let dry = right.map { 0.5 * (io[i] + $0[i]) } ?? io[i]
             ring[writeIndex & mask] = dry
             writeIndex += 1
 

@@ -117,6 +117,12 @@ final class AudioRoutingEngine {
             version: 1
         )
         AUAudioUnit.registerSubclass(
+            FoldToMonoAudioUnit.self,
+            as: FoldToMonoAudioUnit.componentDescription,
+            name: "Fold to Mono",
+            version: 1
+        )
+        AUAudioUnit.registerSubclass(
             InputPickerAudioUnit.self,
             as: InputPickerAudioUnit.componentDescription,
             name: "Input Picker",
@@ -309,6 +315,7 @@ final class AudioRoutingEngine {
         graphs = [:]
         packer = nil
         packerBus = [:]
+        monoOnlySlots = []
         graphFormat = nil
         inputFormat = nil
         syncing = []
@@ -387,8 +394,25 @@ final class AudioRoutingEngine {
                 : makeNode(for: slot)
             if let node {
                 eng.attach(node)
-                eng.connect(tail, to: node, format: stereo)
-                tail = node
+                if slot.auv3 != nil, let unit = node as? AVAudioUnit, Self.needsMono(unit.auAudioUnit, stereo: stereo),
+                   let mono = AVAudioFormat(standardFormatWithSampleRate: stereo.sampleRate, channels: 1) {
+                    // A plugin that only takes mono: fold the channel to mono going in and spread
+                    // it back to both sides coming out. Connected in stereo, it would fail to
+                    // connect and leave the channel silent.
+                    let fold = AVAudioUnitEffect(audioComponentDescription: FoldToMonoAudioUnit.componentDescription)
+                    let spread = AVAudioUnitEffect(audioComponentDescription: InputPickerAudioUnit.componentDescription)
+                    (spread.auAudioUnit as? InputPickerAudioUnit)?.select(index: 0, stereo: false)
+                    eng.attach(fold)
+                    eng.attach(spread)
+                    eng.connect(tail, to: fold, format: stereo)
+                    eng.connect(fold, to: node, format: mono)
+                    eng.connect(node, to: spread, format: mono)
+                    tail = spread
+                    monoOnlySlots.insert(SlotKey(channel: channel.id, index: nodes.count))
+                } else {
+                    eng.connect(tail, to: node, format: stereo)
+                    tail = node
+                }
                 nodes.append(node)
                 if slot.isBypassed { applySlotParams(slot, to: node) }
             } else {
@@ -400,6 +424,39 @@ final class AudioRoutingEngine {
             eng.connect(graph.outputMixer, to: packer, fromBus: 0, toBus: AVAudioNodeBus(bus), format: stereo)
         }
         graph.fxNodes = nodes
+        applyOutputWidth(channel, nodes: nodes)
+    }
+
+    /// A third-party plugin that can't take stereo but can take mono
+    private static func needsMono(_ unit: AUAudioUnit, stereo: AVAudioFormat) -> Bool {
+        guard unit.inputBusses.count > 0, unit.outputBusses.count > 0 else { return false }
+        if (try? unit.inputBusses[0].setFormat(stereo)) != nil,
+           (try? unit.outputBusses[0].setFormat(stereo)) != nil { return false }
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: stereo.sampleRate, channels: 1) else { return false }
+        return (try? unit.inputBusses[0].setFormat(mono)) != nil
+            && (try? unit.outputBusses[0].setFormat(mono)) != nil
+    }
+
+    struct SlotKey: Hashable { let channel: UUID; let index: Int }
+    /// Slots holding a mono-only plugin, folded to mono and spread back (see buildChain)
+    private(set) var monoOnlySlots: Set<SlotKey> = []
+
+    /// Whether this slot's effect works on one mono signal and sends it to both sides
+    func isMonoEffect(channelID: UUID, slotIndex: Int, slot: ChannelFXSlot) -> Bool {
+        slot.type == .pitchGuide || monoOnlySlots.contains(SlotKey(channel: channelID, index: slotIndex))
+    }
+
+    /// Tells the channel's wide effects whether its output is mono, so they keep their parts
+    /// in the middle there: Harmony centres its voices, Delay drops ping-pong and Reverb folds
+    /// its tail with equal power. On a stereo output they spread as set.
+    private func applyOutputWidth(_ channel: AudioChannel, nodes: [AVAudioNode?]) {
+        let mono = !channel.output.stereo
+        for node in nodes.compactMap({ $0 }) {
+            let unit = (node as? AVAudioUnit)?.auAudioUnit
+            (unit as? ReverbAudioUnit)?.kernel.monoOutput.store(mono, ordering: .relaxed)
+            (unit as? DelayAudioUnit)?.kernel.monoOutput.store(mono, ordering: .relaxed)
+            (unit as? HarmonyAudioUnit)?.kernel.monoOutput.store(mono, ordering: .relaxed)
+        }
     }
 
     /// Instantiates a third-party AUv3 effect out-of-process and restores its saved state.
@@ -453,6 +510,7 @@ final class AudioRoutingEngine {
 
     /// Output changed (pair, single output, mono/stereo): the packer re-routes instantly
     func updateOutput(of channel: AudioChannel) {
+        if let nodes = graphs[channel.id]?.fxNodes { applyOutputWidth(channel, nodes: nodes) }
         guard let bus = packerBus[channel.id],
               let routes = (packer?.auAudioUnit as? OutputPackerAudioUnit)?.routes else { return }
         let last = max(0, store.outputChannelCount - 1)

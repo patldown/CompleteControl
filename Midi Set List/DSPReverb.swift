@@ -40,6 +40,8 @@ nonisolated final class ReverbKernel: @unchecked Sendable {
     private let dampBits     = Atomic<UInt32>(Float(0.5).bitPattern)
     private let preDelayBits = Atomic<UInt32>(Float(10).bitPattern)
     private let mixBits      = Atomic<UInt32>(Float(25).bitPattern)
+    /// The channel's output is mono (set by the engine from the route)
+    let monoOutput = Atomic<Bool>(false)
 
     // MARK: - Algorithm constants (all tuned at 44100 Hz, scaled at runtime)
     private static let combTuningL: [Int] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617]
@@ -294,10 +296,19 @@ nonisolated final class ReverbKernel: @unchecked Sendable {
             apPos[4 + j] = pos
         }
 
-        // Step 7: output mix
-        for i in 0..<frameCount {
-            ch0[i] = ch0[i] * dry + outL[i] * wet
-            if hasStereo { ch1![i] = ch1![i] * dry + outR[i] * wet }
+        // Step 7: output mix. On a mono output the two sides of the tail are folded here with
+        // equal power (×0.707): the output's own L+R ÷ 2 would turn the tail down about 3 dB.
+        if monoOutput.load(ordering: .relaxed) {
+            for i in 0..<frameCount {
+                let tail = (outL[i] + outR[i]) * 0.70710677 * wet
+                ch0[i] = ch0[i] * dry + tail
+                if hasStereo { ch1![i] = ch1![i] * dry + tail }
+            }
+        } else {
+            for i in 0..<frameCount {
+                ch0[i] = ch0[i] * dry + outL[i] * wet
+                if hasStereo { ch1![i] = ch1![i] * dry + outR[i] * wet }
+            }
         }
     }
 

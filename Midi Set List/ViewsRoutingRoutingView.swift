@@ -493,7 +493,9 @@ struct ChannelStripView: View {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
                           spacing: 6) {
                     ForEach(0..<8, id: \.self) { i in
-                        FXSlotBlockView(slot: channel.slots[i]) {
+                        FXSlotBlockView(slot: channel.slots[i],
+                                        isMono: engine.isMonoEffect(channelID: channelID, slotIndex: i,
+                                                                    slot: channel.slots[i])) {
                             fxEditTarget = FXEditTarget(slotIndex: i)
                         } onBypassToggle: {
                             toggleBypass(i)
@@ -517,7 +519,9 @@ struct ChannelStripView: View {
             } else {
                 ForEach(0..<8, id: \.self) { i in
                     FXSlotRowView(slot: channel.slots[i],
-                                  liveUnit: engine.liveAudioUnit(channelID: channelID, slotIndex: i)) {
+                                  liveUnit: engine.liveAudioUnit(channelID: channelID, slotIndex: i),
+                                  isMono: engine.isMonoEffect(channelID: channelID, slotIndex: i,
+                                                              slot: channel.slots[i])) {
                         fxEditTarget = FXEditTarget(slotIndex: i)
                     } onBypassToggle: {
                         toggleBypass(i)
@@ -716,6 +720,11 @@ struct ChannelStripView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
+            if !channel.output.stereo {
+                Text("Mono out: reverb, delay and harmony stay in the middle")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(spacing: 6) {
                 Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
                 Slider(value: Binding(
@@ -1047,6 +1056,8 @@ private struct MixerKnob: View {
 struct FXSlotRowView: View {
     let slot: ChannelFXSlot
     var liveUnit: AUAudioUnit? = nil
+    /// Works on one mono signal and sends it to both sides: everything after it is mono
+    var isMono: Bool = false
     let onTap: () -> Void
     let onBypassToggle: () -> Void
 
@@ -1061,12 +1072,14 @@ struct FXSlotRowView: View {
                             Text(identity.name)
                                 .font(.caption)
                                 .foregroundStyle(slot.isBypassed ? .tertiary : .primary)
+                            if isMono && !slot.isBypassed { MonoBadge() }
                         } else if let type = slot.type {
                             Image(systemName: type.systemImage)
                                 .foregroundStyle(Color.accentColor).font(.caption2).frame(width: 14)
                             Text(type.displayName)
                                 .font(.caption)
                                 .foregroundStyle(slot.isBypassed ? .tertiary : .primary)
+                            if isMono && !slot.isBypassed { MonoBadge() }
                         } else {
                             Image(systemName: "plus.circle.fill").foregroundStyle(.secondary)
                                 .font(.body).frame(width: 14)
@@ -1148,8 +1161,21 @@ private struct FXDeleteMenu: ViewModifier {
 
 // MARK: - FX slot block (expanded view: a glanceable summary; edits happen in the sheet)
 
+/// Marks an effect that turns the chain mono from there on
+private struct MonoBadge: View {
+    var body: some View {
+        Text("MONO")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(Color.secondary.opacity(0.15), in: Capsule())
+            .accessibilityLabel("Mono from here on")
+    }
+}
+
 struct FXSlotBlockView: View {
     let slot: ChannelFXSlot
+    var isMono: Bool = false
     let onTap: () -> Void
     let onBypassToggle: () -> Void
 
@@ -1161,6 +1187,7 @@ struct FXSlotBlockView: View {
                         Image(systemName: "puzzlepiece.extension.fill")
                             .font(.caption2).foregroundStyle(Color.accentColor)
                         Text(identity.name).font(.caption.weight(.semibold)).lineLimit(2)
+                        if isMono && !slot.isBypassed { MonoBadge() }
                     }
                     .padding(.trailing, 30)
                     Spacer(minLength: 2)
@@ -1174,6 +1201,7 @@ struct FXSlotBlockView: View {
                         Image(systemName: type.systemImage)
                             .font(.caption2).foregroundStyle(Color.accentColor)
                         Text(type.shortName).font(.caption.weight(.semibold)).lineLimit(1)
+                        if isMono && !slot.isBypassed { MonoBadge() }
                     }
                     // Leave room for the B chip in the corner
                     .padding(.trailing, 30)

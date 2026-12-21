@@ -64,6 +64,8 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
     let voiceMidi2 = Atomic<UInt32>(Float(-1).bitPattern)
     /// Latency of the slowest sounding voice right now, ms (Humanize delay included)
     let latencyMsBits = Atomic<UInt32>(Float(0).bitPattern)
+    /// The channel's output is mono: voices are centred (set by the engine from the route)
+    let monoOutput = Atomic<Bool>(false)
     /// Input level of the latest analysis window, dBFS RMS (Learn Voice reads this)
     let inputLevelBits = Atomic<UInt32>(Float(-120).bitPattern)
     let singingFlag = Atomic<Bool>(false)
@@ -172,7 +174,11 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
             let a = (max(-1, min(1, p)) + 1) * Double.pi / 4
             return (Float(cos(a)), Float(sin(a)))
         }
-        let panLR = (lr(pan0), lr(pan1), lr(pan2))
+        // On a mono output every voice sits in the middle at full level: panned, the output's
+        // L+R fold-down would turn a side voice down 3–6 dB
+        let mono = monoOutput.load(ordering: .relaxed)
+        let centred: (Float, Float) = (1, 1)
+        let panLR = mono ? (centred, centred, centred) : (lr(pan0), lr(pan1), lr(pan2))
 
         // Humanize: voice 1 a little sharp and late, voice 2 a little flat and later, voice 3
         // slightly sharp and in between, each with its own slow drift, like real singers
@@ -199,7 +205,7 @@ nonisolated final class HarmonyKernel: @unchecked Sendable {
         for i in 0..<frameCount {
             let dryL = l[i]
             let dryR = r?[i] ?? dryL
-            ring[writeIndex & Self.mask] = dryL
+            ring[writeIndex & Self.mask] = 0.5 * (dryL + dryR)   // hears both sides
             writeIndex += 1
 
             hopCounter += 1
