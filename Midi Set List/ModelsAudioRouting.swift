@@ -165,6 +165,28 @@ struct DelayParams: Codable, Equatable {
     var ducking: Bool = false   // attenuate wet signal while input is present; tails open up in gaps
 }
 
+// MARK: - Reverb / Delay tempo sync
+
+extension ReverbParams {
+    /// What the reverb plays: with sync on and a tempo known, the pre-delay follows the beat
+    func synced(bpm: Int?) -> ReverbParams {
+        guard preDelaySync, let bpm, bpm > 0 else { return self }
+        var p = self
+        p.preDelayMs = min(100, preDelaySubdivision.milliseconds(bpm: Double(bpm)))
+        return p
+    }
+}
+
+extension DelayParams {
+    /// What the delay plays: with sync on and a tempo known, the repeats follow the beat
+    func synced(bpm: Int?) -> DelayParams {
+        guard bpmSync, let bpm, bpm > 0 else { return self }
+        var p = self
+        p.delayTimeMs = max(1, min(2000, bpmSubdivision.milliseconds(bpm: Double(bpm))))
+        return p
+    }
+}
+
 // MARK: - Reverb / Delay Codable migration (decodeIfPresent for new fields)
 
 extension ReverbParams {

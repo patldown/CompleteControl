@@ -62,10 +62,19 @@ final class AudioRoutingEngine {
     private(set) var roundTripLatency: TimeInterval?
     private(set) var sampleRate: Double?
 
-    /// Key of the song loaded in Perform; Pitch Guide slots set to follow it use it
+    /// Key the effects play in: the song loaded in Perform, or one set by hand on the
+    /// Routing tab. Pitch Guide and Harmony slots set to follow the song key use it.
     private(set) var songKey: MusicalKey?
-    /// Tempo of the song loaded in Perform; tempo-synced Micro Detune delays use it
+    /// Tempo the effects play at: the loaded song's, or one set by hand (typed or tapped).
+    /// Tempo-synced Delay, Reverb pre-delay and Micro Detune use it.
     private(set) var songBPM: Int?
+    /// True while the key or tempo is one set by hand. Loading a song replaces it, so a
+    /// quick setting for a karaoke track never sticks to the set list.
+    private(set) var keyIsManual = false
+    private(set) var bpmIsManual = false
+    /// What the loaded song asked for, to go back to when a manual setting is cleared
+    private var loadedSongKey: MusicalKey?
+    private var loadedSongBPM: Int?
 
     private var engine: AVAudioEngine?
     private var graphs: [UUID: ChannelGraph] = [:]
@@ -216,14 +225,18 @@ final class AudioRoutingEngine {
         stop()
         do {
             let session = AVAudioSession.sharedInstance()
+            // With an interface plugged in, no speaker preference: its output should be used
+            store.refreshHardwareInfo()
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+                                    options: AudioRoutingStore.sessionOptions(
+                                        externalInterface: store.isExternalInterfaceConnected))
             // A preference only: iOS may round it, so the granted size is read back below
             try? session.setPreferredIOBufferDuration(Double(bufferFrames) / max(1, session.sampleRate))
             try session.setActive(true)
             // Record from the interface itself, with every channel it has — iOS otherwise
             // hands apps 2 channels. Same for outputs, so Ch 3–4 and up exist.
-            if let port = store.externalInputPort { try? session.setPreferredInput(port) }
+            // Output too: the input preference moves a USB interface's output with it
+            store.routeToInterface()
             try? session.setPreferredInputNumberOfChannels(session.maximumInputNumberOfChannels)
             try? session.setPreferredOutputNumberOfChannels(session.maximumOutputNumberOfChannels)
             store.refreshHardwareInfo()
@@ -485,11 +498,11 @@ final class AudioRoutingEngine {
             return eq
         case .reverb:
             let effect = AVAudioUnitEffect(audioComponentDescription: ReverbAudioUnit.componentDescription)
-            (effect.auAudioUnit as? ReverbAudioUnit)?.kernel.applyParams(slot.reverb)
+            (effect.auAudioUnit as? ReverbAudioUnit)?.kernel.applyParams(slot.reverb.synced(bpm: songBPM))
             return effect
         case .delay:
             let effect = AVAudioUnitEffect(audioComponentDescription: DelayAudioUnit.componentDescription)
-            (effect.auAudioUnit as? DelayAudioUnit)?.kernel.applyParams(slot.delay)
+            (effect.auAudioUnit as? DelayAudioUnit)?.kernel.applyParams(slot.delay.synced(bpm: songBPM))
             return effect
         case .levelRider:
             // AVAudioUnitEffect(audioComponentDescription:) calls AudioComponentFindNext,
@@ -695,6 +708,24 @@ final class AudioRoutingEngine {
 
     /// A song loaded (or its transpose changed): retarget every Pitch Guide and Harmony following the song key
     func followSongKey(_ key: MusicalKey?) {
+        loadedSongKey = key
+        keyIsManual = false
+        applyKey(key)
+    }
+
+    /// Routing tab: play in this key until it's cleared or a song is loaded
+    func setManualKey(_ key: MusicalKey) {
+        keyIsManual = true
+        applyKey(key)
+    }
+
+    /// Routing tab: back to the loaded song's key (or none)
+    func clearManualKey() {
+        keyIsManual = false
+        applyKey(loadedSongKey)
+    }
+
+    private func applyKey(_ key: MusicalKey?) {
         guard key != songKey else { return }
         songKey = key
         for channel in store.channels {
@@ -708,15 +739,38 @@ final class AudioRoutingEngine {
         }
     }
 
-    /// A song loaded: retime every tempo-synced Micro Detune to its tempo
+    /// A song loaded: retime every tempo-synced effect to its tempo
     func followSongTempo(_ bpm: Int?) {
+        loadedSongBPM = bpm
+        bpmIsManual = false
+        applyTempo(bpm)
+    }
+
+    /// Routing tab: play at this tempo until it's cleared or a song is loaded
+    func setManualBPM(_ bpm: Int) {
+        bpmIsManual = true
+        applyTempo(TapTempo.clamp(bpm))
+    }
+
+    /// Routing tab: back to the loaded song's tempo (or none)
+    func clearManualBPM() {
+        bpmIsManual = false
+        applyTempo(loadedSongBPM)
+    }
+
+    private func applyTempo(_ bpm: Int?) {
         guard bpm != songBPM else { return }
         songBPM = bpm
         for channel in store.channels {
             guard let graph = graphs[channel.id] else { continue }
-            for (i, slot) in channel.slots.enumerated()
-            where slot.type == .microDetune && slot.microDetune.tempoSync && i < graph.fxNodes.count {
-                applySlotParams(slot, to: graph.fxNodes[i])
+            for (i, slot) in channel.slots.enumerated() where i < graph.fxNodes.count {
+                let synced = switch slot.type {
+                case .microDetune: slot.microDetune.tempoSync
+                case .delay:       slot.delay.bpmSync
+                case .reverb:      slot.reverb.preDelaySync
+                default:           false
+                }
+                if synced { applySlotParams(slot, to: graph.fxNodes[i]) }
             }
         }
     }
@@ -807,10 +861,10 @@ final class AudioRoutingEngine {
             if let eq = node as? AVAudioUnitEQ { applyEQ(slot.eq, to: eq) }
         case .reverb:
             ((node as? AVAudioUnitEffect)?.auAudioUnit as? ReverbAudioUnit)?
-                .kernel.applyParams(slot.reverb)
+                .kernel.applyParams(slot.reverb.synced(bpm: songBPM))
         case .delay:
             ((node as? AVAudioUnitEffect)?.auAudioUnit as? DelayAudioUnit)?
-                .kernel.applyParams(slot.delay)
+                .kernel.applyParams(slot.delay.synced(bpm: songBPM))
         case .levelRider:
             if let effect = node as? AVAudioUnitEffect,
                let au = effect.auAudioUnit as? LevelRiderAudioUnit {
