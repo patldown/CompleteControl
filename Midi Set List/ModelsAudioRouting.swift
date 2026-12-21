@@ -1546,8 +1546,15 @@ struct PitchGuideParams: Codable, Equatable {
     /// These params with the correction's key and scale taken from the song, when following
     /// it and it has a key. Only the correction follows the song; Transpose is untouched.
     func resolved(songKey: MusicalKey?) -> PitchGuideParams {
-        guard songKeyDrive, let songKey, let pc = songKey.pitchClass else { return self }
+        guard songKeyDrive else { return self }
         var p = self
+        guard let songKey, let pc = songKey.pitchClass else {
+            // Following the song key with no song loaded: every note is allowed (chromatic),
+            // so a voice is never pulled toward a key the song isn't in
+            p.key = 0
+            p.scale = .chromatic
+            return p
+        }
         p.key = ((pc % 12) + 12) % 12
         p.scale = PitchScale(songKey.scale)
         return p

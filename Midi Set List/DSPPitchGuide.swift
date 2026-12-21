@@ -92,6 +92,10 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     private static let hop = 256
     /// Cents past the halfway point between two notes before the target moves to the new one
     private static let noteHysteresisCents: Float = 20
+    /// The same when judging on the note centre (not Locked). The centre already averages
+    /// vibrato out, so a wide margin only holds a note a singer has really left: a step sung
+    /// 25 cents flat would stay on the old note and be pulled the wrong way
+    private static let centreHysteresisCents: Float = 5
     /// Unpitched analysis hops (~5 ms each) held through before letting go of the correction
     private static let dropoutHoldHops = 8
     /// Note centre: moving-average length (s), the smoothing after it (Hz), and what counts
@@ -283,7 +287,14 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
                 ola[idx] = 0; olaWin[idx] = 0
                 if y.isNaN || y.isInfinite { y = 0 }
                 let wet = y * Float(duckGain)
-                io[i] = wetFactor < 0.999 ? wet * wetFactor + dry * dryFactor : wet
+                if wetFactor < 0.999 {
+                    // Blend the dry voice from the same moment the grains came from. Undelayed,
+                    // it sits 8–17 ms ahead of the wet one and the two partly cancel (quieter).
+                    let alignedDry = Float(readAbsolute(Double(t) - grainLatency))
+                    io[i] = wet * wetFactor + alignedDry * dryFactor
+                } else {
+                    io[i] = wet
+                }
                 continue
             }
 
@@ -306,7 +317,14 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             let norm = 1 / max(1e-6, gA + gB)
             var y = Float((gA * read(dA) + gB * read(dB)) * norm * duckGain)
             if y.isNaN || y.isInfinite { y = 0 }
-            io[i] = wetFactor < 0.999 ? y * wetFactor + dry * dryFactor : y
+            if wetFactor < 0.999 {
+                // Dry one period behind: where the lead tap sits when nothing is shifted, and
+                // in step with the voice's cycle while it is, so the blend lines up (see above)
+                let alignedDry = Float(read(period))
+                io[i] = y * wetFactor + alignedDry * dryFactor
+            } else {
+                io[i] = y
+            }
         }
 
         // Mono effect: every output channel gets the corrected signal
@@ -568,7 +586,8 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         if targetNote >= 0 && note != targetNote
             && allowedMask & (1 << UInt32(((targetNote % 12) + 12) % 12)) != 0 {
             let margin = (abs(pitch - Float(targetNote)) - abs(pitch - Float(note))) * 100
-            if margin <= 2 * Self.noteHysteresisCents { note = targetNote }
+            let hysteresis = tolerance > 0 ? Self.centreHysteresisCents : Self.noteHysteresisCents
+            if margin <= 2 * hysteresis { note = targetNote }
         }
 
         // Note-change debounce: a new candidate note must appear on 2 consecutive hops before

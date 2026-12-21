@@ -347,6 +347,13 @@ nonisolated final class OneKnobKernel: @unchecked Sendable {
 
             // Opens between the floor and the playing level; Sensitivity moves it up
             threshold = floor + 3 + (0.15 + 0.7 * s) * max(0, signal - floor - 3)
+            // A soft line right after a loud one: the playing level still remembers the loud
+            // part, so the threshold would sit above the soft line and mute it. Cap it where a
+            // line 6–18 dB softer would put it (more room at low Sensitivity), and never
+            // lower than 4 dB over the floor, so the quiet between phrases still closes.
+            let softer = signal - (6 + 12 * (1 - s))
+            let softThreshold = floor + 3 + (0.15 + 0.7 * s) * max(0, softer - floor - 3)
+            threshold = min(threshold, max(softThreshold, floor + 4))
             let wasOpen = open
             if db > threshold + 2 {
                 open = true; holdLeft = gateHold; openedInWin = true
