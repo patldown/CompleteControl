@@ -881,6 +881,23 @@ final class AudioRoutingEngine {
         return routes.level(bus)
     }
 
+    /// Maker code of the app's own effects ('MSLS')
+    static let inHouseManufacturer: OSType = 0x4D534C53
+
+    /// Bypasses a built-in effect so the voice passes straight through. The app's own effects
+    /// pass their input through themselves when their flag is set, so only that flag is
+    /// touched: the engine's own bypass (AVAudioUnitEffect.bypass) can leave such an effect
+    /// sending silence, which muted the whole channel. Apple's EQ keeps the engine's bypass.
+    static func setBypass(_ on: Bool, on node: AVAudioNode) {
+        guard let effect = node as? AVAudioUnitEffect else { return }
+        if effect.auAudioUnit.componentDescription.componentManufacturer == inHouseManufacturer {
+            if effect.bypass { effect.bypass = false }
+            effect.auAudioUnit.shouldBypassEffect = on
+        } else {
+            effect.bypass = on
+        }
+    }
+
     private func applySlotParams(_ slot: ChannelFXSlot, to node: AVAudioNode?) {
         guard let node else { return }
         // AUv3 plugins manage their own state; only bypass is controlled from outside
@@ -889,7 +906,7 @@ final class AudioRoutingEngine {
             else { (node as? AVAudioUnit)?.auAudioUnit.shouldBypassEffect = slot.isBypassed }
             return
         }
-        (node as? AVAudioUnitEffect)?.bypass = slot.isBypassed
+        Self.setBypass(slot.isBypassed, on: node)
         switch slot.type {
         case .gain:
             if let m = node as? AVAudioMixerNode {
