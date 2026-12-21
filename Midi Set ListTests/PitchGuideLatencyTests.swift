@@ -56,16 +56,25 @@ struct PitchGuideLatencyTests {
         return (output, latency)
     }
 
-    /// Fundamental of `x` over `range`, by the strongest autocorrelation lag between 60 and 600 Hz
+    /// Fundamental of `x` over `range`: the shortest lag (60–600 Hz) whose autocorrelation
+    /// peak comes within 10% of the strongest, refined between samples. Taking the strongest
+    /// alone can pick two periods, whose lag happens to fall nearer a whole sample.
     private func pitch(_ x: [Float], _ range: Range<Int>) -> Double {
-        var best = 0, bestScore = -Double.infinity
-        for lag in Int(Self.sr / 600)...Int(Self.sr / 60) {
-            var s = 0.0
-            for i in range.lowerBound..<(range.upperBound - lag) { s += Double(x[i]) * Double(x[i + lag]) }
-            s /= Double(range.count - lag)
-            if s > bestScore * 1.0001 { bestScore = s; best = lag }   // first of near-equal peaks: the period
+        let lo = Int(Self.sr / 600), hi = Int(Self.sr / 60)
+        var s = [Double](repeating: 0, count: hi + 2)
+        for lag in lo...(hi + 1) {
+            var sum = 0.0
+            for i in range.lowerBound..<(range.upperBound - lag) { sum += Double(x[i]) * Double(x[i + lag]) }
+            s[lag] = sum / Double(range.count - lag)
         }
-        return Self.sr / Double(best)
+        let strongest = s[lo...hi].max() ?? 0
+        for lag in (lo + 1)...hi where s[lag] >= 0.9 * strongest && s[lag] >= s[lag - 1] && s[lag] >= s[lag + 1] {
+            let a = s[lag - 1], b = s[lag], c = s[lag + 1]
+            let denom = a - 2 * b + c
+            let offset = denom != 0 ? 0.5 * (a - c) / denom : 0
+            return Self.sr / (Double(lag) + offset)
+        }
+        return 0
     }
 
     private func rmsDB(_ x: [Float], _ range: Range<Int>) -> Double {

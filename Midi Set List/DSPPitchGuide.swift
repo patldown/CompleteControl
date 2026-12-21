@@ -414,10 +414,11 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             while center > limit { center -= step }
             if center < target - 4 * period { center = target }   // lost sync (silence, new note)
             // No shift: keep the delay a whole number of samples, so each grain is an exact copy
-            // of the input (no interpolation smearing the top end). Rounding the delay up keeps
-            // every read on input that is already in.
+            // of the input (no interpolation smearing the top end). Rounding to the nearest keeps
+            // the delay steady while the detected period wobbles by a fraction of a sample (rounding
+            // up crept a sample later grain by grain); the margin covers the half sample.
             if abs(r - 1) < 1e-9 && abs(phi - 1) < 1e-9 {
-                center = nextMark - (nextMark - center).rounded(.up)
+                center = nextMark - (nextMark - center).rounded()
             }
             lastCenter = center
 
