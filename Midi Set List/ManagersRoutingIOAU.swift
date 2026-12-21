@@ -177,14 +177,90 @@ final class InputPickerAudioUnit: AUAudioUnit {
                     dst.update(repeating: 0, count: frames)
                 }
             }
-            // Compute input peak dBFS from left output channel for the level meter
+            // Input peak dBFS for the level meter, from both sides
             if out.count > 0, let s = samples(out[0]) {
+                let s1 = out.count > 1 ? samples(out[1]) : nil
                 var peak: Float = 0
-                for i in 0..<frames { let v = abs(s[i]); if v > peak { peak = v } }
+                for i in 0..<frames { let v = max(abs(s[i]), abs(s1?[i] ?? 0)); if v > peak { peak = v } }
                 let db: Float = peak > 1e-7 ? 20 * log10f(peak) : -120
                 sel.levelBits.store(db.bitPattern, ordering: .relaxed)
                 let r = sel.levelRow.load(ordering: .relaxed)
                 if r >= 0, r < ChannelLevelTable.count { ChannelLevelTable.pre[r] = db }
+            }
+            return noErr
+        }
+    }
+}
+
+// MARK: - Fold to mono
+
+/// Stereo in, mono out: (L + R) / 2, so a voice on both sides keeps its level. Put in front of
+/// a third-party plugin that only takes mono; an InputPickerAudioUnit set to channel 0 on both
+/// sides spreads its mono output back to stereo.
+final class FoldToMonoAudioUnit: AUAudioUnit {
+
+    static let componentDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: 0x464F4C44,       // 'FOLD'
+        componentManufacturer: 0x4D534C53,  // 'MSLS'
+        componentFlags: 0,
+        componentFlagsMask: 0
+    )
+
+    private let inputScratch = RoutingScratch()
+    private let outputScratch = RoutingScratch()
+    private var _inputBusses: AUAudioUnitBusArray!
+    private var _outputBusses: AUAudioUnitBusArray!
+
+    override init(componentDescription: AudioComponentDescription,
+                  options: AudioComponentInstantiationOptions = []) throws {
+        try super.init(componentDescription: componentDescription, options: options)
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        _inputBusses  = AUAudioUnitBusArray(audioUnit: self, busType: .input,
+                                             busses: [try AUAudioUnitBus(format: stereo)])
+        _outputBusses = AUAudioUnitBusArray(audioUnit: self, busType: .output,
+                                             busses: [try AUAudioUnitBus(format: mono)])
+    }
+
+    override var channelCapabilities: [NSNumber]? { [2, 1] }
+    override var inputBusses:  AUAudioUnitBusArray { _inputBusses  }
+    override var outputBusses: AUAudioUnitBusArray { _outputBusses }
+    override var latency: TimeInterval { 0 }
+
+    override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let frames = Int(maximumFramesToRender)
+        inputScratch.allocate(channels: 2, frames: frames)
+        outputScratch.allocate(channels: 1, frames: frames)
+    }
+
+    override func deallocateRenderResources() {
+        inputScratch.deallocate()
+        outputScratch.deallocate()
+        super.deallocateRenderResources()
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock {
+        let inBuf = inputScratch, outBuf = outputScratch
+        return { _, timestamp, frameCount, _, outputData, _, pullInput in
+            guard let inList = inBuf.list, let spare = outBuf.list else { return kAudioUnitErr_Uninitialized }
+            let frames = Int(frameCount)
+            inBuf.prepare(frames: frames)
+            var flags: AudioUnitRenderActionFlags = []
+            let status = pullInput?(&flags, timestamp, frameCount, 0, inList.unsafeMutablePointer)
+                ?? kAudioUnitErr_NoConnection
+            outBuf.prepare(frames: frames)
+            let out = UnsafeMutableAudioBufferListPointer(outputData)
+            guard out.count > 0 else { return noErr }
+            if out[0].mData == nil { out[0].mData = spare[0].mData }
+            out[0].mDataByteSize = UInt32(frames * 4)
+            guard let dst = samples(out[0]) else { return noErr }
+            if status == noErr, let l = samples(inList[0]) {
+                let r = (inList.count > 1 ? samples(inList[1]) : nil) ?? l
+                for i in 0..<frames { dst[i] = 0.5 * (l[i] + r[i]) }
+            } else {
+                dst.update(repeating: 0, count: frames)
             }
             return noErr
         }
@@ -311,7 +387,7 @@ final class OutputPackerAudioUnit: AUAudioUnit {
 
                 // Compute per-bus peak dBFS for the channel output level meter
                 var peak: Float = 0
-                for i in 0..<frames { let v = abs(left[i]); if v > peak { peak = v } }
+                for i in 0..<frames { let v = max(abs(left[i]), abs(right[i])); if v > peak { peak = v } }
                 let db: Float = peak > 1e-7 ? 20 * log10f(peak) : -120
                 routes.storeLevel(bus, bits: db.bitPattern)
                 if bus < ChannelLevelTable.count { ChannelLevelTable.post[bus] = db }

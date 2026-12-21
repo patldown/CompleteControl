@@ -21,6 +21,8 @@ nonisolated final class DelayKernel: @unchecked Sendable {
     private let highDampBits = Atomic<UInt32>(Float(30).bitPattern)   // %, 0 – 100
     private let mixBits      = Atomic<UInt32>(Float(30).bitPattern)   // %, 0 – 100
     private let pingPongBit  = Atomic<UInt32>(0)
+    /// The channel's output is mono (set by the engine from the route)
+    let monoOutput = Atomic<Bool>(false)
     private let duckingBit   = Atomic<UInt32>(0)
 
     // MARK: - Audio-thread state
@@ -91,7 +93,8 @@ nonisolated final class DelayKernel: @unchecked Sendable {
         let fbPct    = Float(bitPattern: feedbackBits.load(ordering: .relaxed))
         let dampPct  = Float(bitPattern: highDampBits.load(ordering: .relaxed))
         let mixPct   = Float(bitPattern: mixBits.load(ordering: .relaxed))
-        let pingPong = pingPongBit.load(ordering: .relaxed) != 0
+        // On a mono output ping-pong would only halve every repeat in the L+R fold-down
+        let pingPong = pingPongBit.load(ordering: .relaxed) != 0 && !monoOutput.load(ordering: .relaxed)
         let ducking  = duckingBit.load(ordering: .relaxed)  != 0
 
         let fbGain = max(0, min(0.95, fbPct / 100.0))

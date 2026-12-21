@@ -98,11 +98,14 @@ nonisolated final class LevelRiderKernel: @unchecked Sendable {
         let ptr = UnsafeMutableAudioBufferListPointer(ioData)
         guard !ptr.isEmpty, let ch0Ptr = ptr[0].mData else { return }
         let ch0 = ch0Ptr.assumingMemoryBound(to: Float.self)
+        let ch1 = ptr.count > 1 ? ptr[1].mData?.assumingMemoryBound(to: Float.self) : nil
 
-        // Pass 1 — update envelope follower from channel 0, track input peak
+        // Pass 1 — update envelope follower from the louder side, track input peak
+        // (a voice on only the right of a stereo-linked input is ridden too)
         var inputPeak: Float = 0
         for i in 0..<frameCount {
-            let x = Double(ch0[i]) * Double(inputTrimLin)
+            let l = ch0[i], r = ch1?[i] ?? l
+            let x = Double(abs(r) > abs(l) ? r : l) * Double(inputTrimLin)
             let absX = Float(abs(x))
             if absX > inputPeak { inputPeak = absX }
             envelope += envCoeff * (x * x - envelope)

@@ -111,8 +111,18 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     private let squares = UnsafeMutablePointer<Float>.allocate(capacity: maxLag * 2 + 4)
     private let corr = UnsafeMutablePointer<Float>.allocate(capacity: maxLag + 4)
     private let cmnd = UnsafeMutablePointer<Float>.allocate(capacity: maxLag + 4)
-    private let ola = UnsafeMutablePointer<Float>.allocate(capacity: ringSize)      // PSOLA output sum
-    private let olaWin = UnsafeMutablePointer<Float>.allocate(capacity: ringSize)   // PSOLA window sum
+    // PSOLA grains being played, each worked out sample by sample as its output time comes
+    // (see startGrains). Fixed capacity: no allocation on the audio thread.
+    private static let maxGrains = 32
+    private let gMark = UnsafeMutablePointer<Int>.allocate(capacity: maxGrains)       // output centre (whole sample)
+    private let gHalf = UnsafeMutablePointer<Int>.allocate(capacity: maxGrains)       // half-length, samples
+    private let gCenter = UnsafeMutablePointer<Double>.allocate(capacity: maxGrains)  // input centre
+    private let gFrac = UnsafeMutablePointer<Double>.allocate(capacity: maxGrains)    // mark − true centre
+    private let gPhi = UnsafeMutablePointer<Double>.allocate(capacity: maxGrains)     // input read rate
+    private let gTwoCos = UnsafeMutablePointer<Double>.allocate(capacity: maxGrains)  // window recurrence
+    private let gCPrev = UnsafeMutablePointer<Double>.allocate(capacity: maxGrains)
+    private let gCCurr = UnsafeMutablePointer<Double>.allocate(capacity: maxGrains)
+    private var grainCount = 0
     private let centerHistory = UnsafeMutablePointer<Float>.allocate(capacity: centerMaxLength)
 
     // MARK: - Audio thread state
@@ -171,14 +181,16 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         squares.initialize(repeating: 0, count: Self.maxLag * 2 + 4)
         corr.initialize(repeating: 0, count: Self.maxLag + 4)
         cmnd.initialize(repeating: 0, count: Self.maxLag + 4)
-        ola.initialize(repeating: 0, count: Self.ringSize)
-        olaWin.initialize(repeating: 0, count: Self.ringSize)
+        for g in [gMark, gHalf] { g.initialize(repeating: 0, count: Self.maxGrains) }
+        for g in [gCenter, gFrac, gPhi, gTwoCos, gCPrev, gCCurr] { g.initialize(repeating: 0, count: Self.maxGrains) }
         centerHistory.initialize(repeating: 0, count: Self.centerMaxLength)
     }
 
     deinit {
         ring.deallocate(); frame.deallocate(); squares.deallocate()
-        corr.deallocate(); cmnd.deallocate(); ola.deallocate(); olaWin.deallocate()
+        corr.deallocate(); cmnd.deallocate()
+        gMark.deallocate(); gHalf.deallocate(); gCenter.deallocate(); gFrac.deallocate()
+        gPhi.deallocate(); gTwoCos.deallocate(); gCPrev.deallocate(); gCCurr.deallocate()
         centerHistory.deallocate()
     }
 
@@ -219,6 +231,9 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let ptr = UnsafeMutableAudioBufferListPointer(ioData)
         guard !ptr.isEmpty, let d0 = ptr[0].mData else { return }
         let io = d0.assumingMemoryBound(to: Float.self)
+        // Hear both sides: a stereo-linked input is corrected as its mono mix. A mono input
+        // has the same voice on both, so this is the voice exactly.
+        let right = ptr.count > 1 ? ptr[1].mData?.assumingMemoryBound(to: Float.self) : nil
         let mask = Self.ringSize - 1
 
         let autoFormants = formantsBits.load(ordering: .relaxed)
@@ -246,7 +261,7 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
         let dryFactor = 1 - wetFactor
 
         for i in 0..<frameCount {
-            let dry = io[i]
+            let dry = right.map { 0.5 * (io[i] + $0[i]) } ?? io[i]
             ring[writeIndex & mask] = dry
             writeIndex += 1
 
@@ -281,16 +296,14 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             if formantMode {
                 let t = writeIndex - 1
                 if !psolaPrimed { primePSOLA(at: t) }
-                emitGrains(upTo: t)
-                let idx = t & mask
-                var y = ola[idx] / max(olaWin[idx], 0.25)
-                ola[idx] = 0; olaWin[idx] = 0
+                startGrains(upTo: t)
+                var y = renderGrains(at: t)
                 if y.isNaN || y.isInfinite { y = 0 }
                 let wet = y * Float(duckGain)
                 if wetFactor < 0.999 {
                     // Blend the dry voice from the same moment the grains came from. Undelayed,
                     // it sits 8–17 ms ahead of the wet one and the two partly cancel (quieter).
-                    let alignedDry = Float(readAbsolute(Double(t) - grainLatency))
+                    let alignedDry = Float(readAbsolute(Double(t) - max(3, grainLatency)))
                     io[i] = wet * wetFactor + alignedDry * dryFactor
                 } else {
                     io[i] = wet
@@ -342,33 +355,47 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
     // MARK: - PSOLA (formant-preserving) helpers
 
     private func primePSOLA(at t: Int) {
-        ola.update(repeating: 0, count: Self.ringSize)
-        olaWin.update(repeating: 0, count: Self.ringSize)
+        grainCount = 0
         let h = Double(grainHalf())
         nextMark = Double(t) + h
-        lastCenter = Double(t) - 2 * h - 2
-        grainLatency = 2 * h + 2
+        lastCenter = nextMark - Self.grainMargin - 0.6 * period
+        grainLatency = nextMark - lastCenter
         lastHopPeriod = 0
         psolaPrimed = true
     }
+
+    /// Samples kept between the newest input a grain reads and its output time: the 4-point
+    /// read needs 2 ahead, plus room for the whole-sample rounding of an unshifted grain
+    private static let grainMargin: Double = 3
 
     /// Grain half-length: one detected period, so each grain spans two periods.
     @inline(__always) private func grainHalf() -> Int {
         max(16, min(Self.maxLag, Int(period.rounded())))
     }
 
-    /// Lays down every grain whose span starts at or before output time `t`.
-    private func emitGrains(upTo t: Int) {
-        let mask = Self.ringSize - 1
+    /// Starts every grain whose span starts at or before output time `t`. A grain isn't laid
+    /// down in one go: renderGrains works out each of its samples when that sample is due, so
+    /// a grain only needs the input up to the moment it plays. Laying it down whole at its
+    /// start needed its whole input span first, which held the voice back two extra periods.
+    private func startGrains(upTo t: Int) {
         while true {
             let r = max(0.5, min(2, ratio))
             let phi = max(0.25, min(4, formantFactor))
             let hop = period / r
             // Grain must span at least 75% of the hop so there's always overlap.
             let h = max(16, min(Self.maxLag, Int(max(period / phi, 0.75 * hop).rounded())))
-            let span = Double(h) * phi               // input half-span the grain reads
             let mark = Int(nextMark.rounded())
             guard mark - h <= t else { break }
+            let hD = Double(h)
+            // The grain's centre sits at nextMark, which is fractional; it's played from the
+            // nearest whole sample `mark`. Read and window relative to the true centre, or every
+            // grain lands up to half a sample off its neighbours and the overlaps comb-filter.
+            let frac = Double(mark) - nextMark
+
+            // Output sample mark + j reads input at center + (j + frac)·φ, which must already be
+            // in when that sample plays. The tighter of the grain's two ends sets the limit.
+            let limit = min(Double(mark) - hD - (-hD + frac) * phi,
+                            Double(mark) + hD - (hD + frac) * phi) - Self.grainMargin
 
             // Cut the grain stepping from the last cut by whole periods so consecutive
             // grains line up in phase (PSOLA's fundamental phase-continuity invariant).
@@ -376,54 +403,84 @@ nonisolated final class PitchGuideKernel: @unchecked Sendable {
             // move between grains (vibrato), and stepping the cut by the new one while the
             // grain was laid down by the old one misaligns every overlap by the difference.
             let step = lastHopPeriod > 0 ? lastHopPeriod : period
-            // Aim a little over half a period behind the earliest readable cut, and keep
+            // Aim a little over half a period behind the latest readable cut, and keep
             // stepping one period at a time while the cut stays within that margin of the aim.
             // Without the margin and the hold, vibrato moving the grain size back and forth
             // flipped the cut between two neighbouring periods with no shift at all: a period
             // repeated or dropped every vibrato cycle.
             let slack = 0.6 * period
-            let target = Double(mark - h) - span - 2 - slack
+            let target = limit - slack
             var center = lastCenter + ((target - lastCenter) / step).rounded() * step
             if lastHopPeriod > 0 && abs(lastCenter + step - target) <= slack {
                 center = lastCenter + step
             }
-            while center + span + 2 > Double(t) { center -= step }
+            while center > limit { center -= step }
             if center < target - 4 * period { center = target }   // lost sync (silence, new note)
             // No shift: keep the delay a whole number of samples, so each grain is an exact copy
-            // of the input (no interpolation smearing the top end)
+            // of the input (no interpolation smearing the top end). Rounding to the nearest keeps
+            // the delay steady while the detected period wobbles by a fraction of a sample (rounding
+            // up crept a sample later grain by grain); the margin covers the half sample.
             if abs(r - 1) < 1e-9 && abs(phi - 1) < 1e-9 {
                 center = nextMark - (nextMark - center).rounded()
             }
             lastCenter = center
 
-            let hD = Double(h)
-            // The grain's centre sits at nextMark, which is fractional; it's laid down from the
-            // nearest whole sample `mark`. Read and window relative to the true centre, or every
-            // grain lands up to half a sample off its neighbours and the overlaps comb-filter.
-            let frac = Double(mark) - nextMark
-            // Chebyshev recurrence: cos(x + Δ) = 2cos(Δ)·cos(x) - cos(x - Δ), Δ = π/h
-            // Replaces O(h) cos() calls with one cos() per grain + O(h) multiplications.
-            let delta = Double.pi / hD
-            let cosD = cos(delta)
-            let twoCosD = 2.0 * cosD
-            var cPrev = cos((-hD - 1.0 + frac) * delta)    // at j = -h-1
-            var cCurr = cos((-hD + frac) * delta)          // at j = -h
-            for j in -h...h {
-                let jj = Double(j) + frac
-                let w = abs(jj) >= hD ? 0 : 0.5 + 0.5 * cCurr
-                let x = readAbsolute(center + jj * phi)
-                let o = (mark + j) & mask
-                ola[o] += Float(w * x)
-                olaWin[o] += Float(w)
-                let cNext = twoCosD * cCurr - cPrev
-                cPrev = cCurr
-                cCurr = cNext
+            if grainCount < Self.maxGrains {
+                let g = grainCount
+                grainCount += 1
+                gMark[g] = mark
+                gHalf[g] = h
+                gCenter[g] = center
+                gFrac[g] = frac
+                gPhi[g] = phi
+                // Hann window by the Chebyshev recurrence cos(x + Δ) = 2cos(Δ)·cos(x) − cos(x − Δ),
+                // Δ = π/h: one cos() per grain start instead of one per sample
+                let delta = Double.pi / hD
+                let j0 = Double(t - mark)
+                gTwoCos[g] = 2 * cos(delta)
+                gCPrev[g] = cos((j0 - 1 + frac) * delta)
+                gCCurr[g] = cos((j0 + frac) * delta)
             }
             grainLatency = nextMark - center   // input-to-output delay of this grain's centre
             // Grain spacing sets the pitch; the read rate inside each grain sets the formants
             nextMark += hop
             lastHopPeriod = period
         }
+    }
+
+    /// The output at time `t`: every playing grain's windowed sample, normalised by the
+    /// window sum. Grains past their end are dropped.
+    @inline(__always) private func renderGrains(at t: Int) -> Float {
+        var sum = 0.0, weight = 0.0
+        var g = 0
+        while g < grainCount {
+            let j = t - gMark[g]
+            let h = gHalf[g]
+            if j > h {
+                // Finished: move the last grain into its place
+                grainCount -= 1
+                if g < grainCount {
+                    gMark[g] = gMark[grainCount]; gHalf[g] = gHalf[grainCount]
+                    gCenter[g] = gCenter[grainCount]; gFrac[g] = gFrac[grainCount]
+                    gPhi[g] = gPhi[grainCount]; gTwoCos[g] = gTwoCos[grainCount]
+                    gCPrev[g] = gCPrev[grainCount]; gCCurr[g] = gCCurr[grainCount]
+                }
+                continue
+            }
+            let jj = Double(j) + gFrac[g]
+            let c = gCCurr[g]
+            if j >= -h {
+                let w = abs(jj) >= Double(h) ? 0 : 0.5 + 0.5 * c
+                let x = readAbsolute(gCenter[g] + jj * gPhi[g])
+                sum += w * x
+                weight += w
+            }
+            let next = gTwoCos[g] * c - gCPrev[g]
+            gCPrev[g] = c
+            gCCurr[g] = next
+            g += 1
+        }
+        return Float(sum / max(weight, 0.25))
     }
 
     // MARK: - Shifter helpers

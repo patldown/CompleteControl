@@ -108,12 +108,14 @@ nonisolated final class FeedbackNotchKernel: @unchecked Sendable {
             }
         }
 
-        // Tap channel 0 after the notches so the analyzer only sees what's still ringing
+        // Tap the mono mix after the notches so the analyzer only sees what's still ringing,
+        // on either side of a stereo-linked input
         guard let d0 = ptr.first?.mData else { return }
         let s0 = d0.assumingMemoryBound(to: Float.self)
+        let s1 = ptr.count > 1 ? ptr[1].mData?.assumingMemoryBound(to: Float.self) : nil
         let start = tapWriteIndex.load(ordering: .relaxed)
         let mask = Self.tapCapacity - 1
-        for i in 0..<frameCount { tap[(start + i) & mask] = s0[i] }
+        for i in 0..<frameCount { tap[(start + i) & mask] = s1.map { 0.5 * (s0[i] + $0[i]) } ?? s0[i] }
         tapWriteIndex.store(start + frameCount, ordering: .releasing)
     }
 
