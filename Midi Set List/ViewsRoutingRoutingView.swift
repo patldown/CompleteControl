@@ -98,7 +98,7 @@ struct RoutingView: View {
             Image(systemName: "timer").foregroundStyle(.secondary)
             if let latency = engine.roundTripLatency {
                 let ms = latency * 1000
-                Text("Latency ≈ \(String(format: "%.1f", ms)) ms")
+                Text("Interface ≈ \(String(format: "%.1f", ms)) ms before effects")
                     .monospacedDigit()
                     .foregroundStyle(ms <= 10 ? Color.green : ms <= 20 ? Color.orange : Color.red)
                 if let granted = engine.actualBufferFrames, granted != engine.bufferFrames {
@@ -691,6 +691,10 @@ struct ChannelStripView: View {
 
     private var stripFooter: some View {
         VStack(spacing: 8) {
+            if engine.isRunning {
+                // What this channel's singer hears: the interface round trip plus its effects
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in channelLatencyRow }
+            }
             HStack {
                 Text("Out").font(.caption).foregroundStyle(.secondary)
                 Picker("Output", selection: Binding(
@@ -727,6 +731,31 @@ struct ChannelStripView: View {
             }
         }
         .padding(10)
+    }
+
+    @ViewBuilder private var channelLatencyRow: some View {
+        if let effects = engine.channelEffectLatencyMs(id: channelID) {
+            let roundTrip = (engine.roundTripLatency ?? 0) * 1000
+            let total = roundTrip + effects.total
+            HStack(spacing: 4) {
+                Image(systemName: "timer").foregroundStyle(.secondary)
+                Text("\(Int(total.rounded())) ms")
+                    .monospacedDigit()
+                    .fontWeight(.semibold)
+                    .foregroundStyle(total <= 10 ? Color.green : total <= 20 ? Color.orange : Color.red)
+                if effects.pitchGuide >= 0.5 {
+                    Text("Pitch Guide \(Int(effects.pitchGuide.rounded()))")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Latency \(Int(total.rounded())) milliseconds"
+                                + (effects.pitchGuide >= 0.5 ? ", \(Int(effects.pitchGuide.rounded())) from Pitch Guide" : ""))
+        }
     }
 
     // MARK: Macros

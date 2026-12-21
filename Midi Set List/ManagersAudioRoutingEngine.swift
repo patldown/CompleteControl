@@ -881,6 +881,27 @@ final class AudioRoutingEngine {
         return routes.level(bus)
     }
 
+    /// What one channel adds on top of the interface's round trip, in ms: Pitch Guide's
+    /// grains (the lead voice) and any third-party plugin's reported latency. Bypassed
+    /// effects add nothing. nil when audio is off.
+    func channelEffectLatencyMs(id: UUID) -> (total: Double, pitchGuide: Double)? {
+        guard isRunning, let graph = graphs[id],
+              let channel = store.channels.first(where: { $0.id == id }) else { return nil }
+        var total = 0.0, pitchGuide = 0.0
+        for (i, slot) in channel.slots.enumerated() where i < graph.fxNodes.count && !slot.isBypassed {
+            guard let node = graph.fxNodes[i] else { continue }
+            let unit = (node as? AVAudioUnit)?.auAudioUnit
+            if let pg = unit as? PitchGuideAudioUnit {
+                let ms = Double(Float(bitPattern: pg.kernel.latencyMsBits.load(ordering: .relaxed)))
+                pitchGuide += ms
+                total += ms
+            } else if slot.auv3 != nil, let unit {
+                total += unit.latency * 1000
+            }
+        }
+        return (total, pitchGuide)
+    }
+
     /// Maker code of the app's own effects ('MSLS')
     static let inHouseManufacturer: OSType = 0x4D534C53
 
