@@ -136,10 +136,12 @@ struct ChannelRouteTests {
 }
 
 /// The app's own graph builder (the same code the live engine runs), rendered offline with a
-/// mono mic on one input of a 4-input interface. Each test answers one question.
-@Suite("Channel routes, real graph", .serialized)
+/// mono mic on one input of a 4-input interface. Each test answers one question. Nested in
+/// ChannelRouteTests so the two never run at once (both use the shared engine's units).
+extension ChannelRouteTests {
+@Suite("Channel routes, real graph")
 @MainActor
-struct RealGraphRouteTests {
+struct RealGraph {
 
     final class Voice: @unchecked Sendable {
         var phase = 0.0
@@ -274,4 +276,5 @@ struct RealGraphRouteTests {
         let r = try await render([vocal([.pitchGuide], stereo: true), guitar])
         #expect(r.db[0] > Self.audible && r.db[1] > Self.audible, "\(r.db)")
     }
+}
 }
