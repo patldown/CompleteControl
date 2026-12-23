@@ -263,9 +263,12 @@ final class AudioRoutingEngine {
             let session = AVAudioSession.sharedInstance()
             // With an interface plugged in, no speaker preference: its output should be used
             store.refreshHardwareInfo()
-            try session.setCategory(.playAndRecord, mode: .default,
-                                    options: AudioRoutingStore.sessionOptions(
-                                        externalInterface: store.isExternalInterfaceConnected))
+            let options = AudioRoutingStore.sessionOptions(externalInterface: store.isExternalInterfaceConnected)
+            // Setting the category again can close the interface's extra outputs, and every
+            // effect change restarts audio: only set it when it's actually different
+            if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
+                try session.setCategory(.playAndRecord, mode: .default, options: options)
+            }
             // A preference only: iOS may round it, so the granted size is read back below
             try? session.setPreferredIOBufferDuration(Double(bufferFrames) / max(1, session.sampleRate))
             try session.setActive(true)
@@ -277,7 +280,20 @@ final class AudioRoutingEngine {
             try? session.setPreferredOutputNumberOfChannels(session.maximumOutputNumberOfChannels)
             store.refreshHardwareInfo()
 
-            let eng = AVAudioEngine()
+            var eng = AVAudioEngine()
+            // iOS opens the interface's extra outputs a moment after asking. An engine made
+            // before then has only some of them, and a channel sent to one it lacks is
+            // silent (its Out meter flat). Wait briefly for all of them, then make it again.
+            if store.isExternalInterfaceConnected,
+               Int(eng.outputNode.outputFormat(forBus: 0).channelCount) < store.outputChannelCount {
+                for _ in 0..<10 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard generation == myGeneration else { return }
+                    try? session.setPreferredOutputNumberOfChannels(session.maximumOutputNumberOfChannels)
+                    if session.outputNumberOfChannels >= store.outputChannelCount { break }
+                }
+                eng = AVAudioEngine()
+            }
             let hardwareOut = eng.outputNode.outputFormat(forBus: 0)
             let hardwareIn = eng.inputNode.outputFormat(forBus: 0)
             guard hardwareOut.sampleRate > 0, hardwareOut.channelCount > 0,
@@ -308,6 +324,20 @@ final class AudioRoutingEngine {
         teardown()
     }
 
+    /// Outputs the running engine actually has open; nil when audio is off
+    private(set) var openOutputCount: Int?
+
+    /// Whether a route lands on an output the running engine has open. A route past them
+    /// plays nowhere. True while audio is off (nothing to check yet).
+    func outputIsOpen(_ route: OutputRoute) -> Bool {
+        Self.route(route, fitsIn: openOutputCount)
+    }
+
+    nonisolated static func route(_ route: OutputRoute, fitsIn openOutputs: Int?) -> Bool {
+        guard let openOutputs else { return true }
+        return route.channel + (route.stereo ? 2 : 1) <= openOutputs
+    }
+
     private func teardown() {
         generation &+= 1
         engine?.stop()
@@ -315,6 +345,7 @@ final class AudioRoutingEngine {
         graphs = [:]
         packer = nil
         packerBus = [:]
+        openOutputCount = nil
         monoOnlySlots = []
         graphFormat = nil
         inputFormat = nil
@@ -336,17 +367,35 @@ final class AudioRoutingEngine {
 
     private func buildGraph(in eng: AVAudioEngine, stereo: AVAudioFormat,
                             hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
+        await buildGraph(in: eng, channels: store.channels, stereo: stereo,
+                         hardwareIn: hardwareIn, hardwareOut: hardwareOut)
+    }
+
+    /// Tests only: the real graph for `channels` in an engine the test renders offline
+    /// (manual rendering, its own input block). Call teardownForTesting() afterwards.
+    func buildGraphForTesting(in eng: AVAudioEngine, channels: [AudioChannel],
+                              hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
+        guard let stereo = AVAudioFormat(standardFormatWithSampleRate: hardwareOut.sampleRate, channels: 2) else { return }
+        await buildGraph(in: eng, channels: channels, stereo: stereo,
+                         hardwareIn: hardwareIn, hardwareOut: hardwareOut)
+    }
+
+    func teardownForTesting() { teardown() }
+
+    private func buildGraph(in eng: AVAudioEngine, channels: [AudioChannel], stereo: AVAudioFormat,
+                            hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
         graphs = [:]
         packerBus = [:]
         graphFormat = stereo
         inputFormat = hardwareIn
+        openOutputCount = Int(hardwareOut.channelCount)
 
         let packer = AVAudioUnitEffect(audioComponentDescription: OutputPackerAudioUnit.componentDescription)
         eng.attach(packer)
         eng.connect(packer, to: eng.outputNode, format: hardwareOut)
         self.packer = packer
 
-        for channel in store.channels {
+        for channel in channels {
             await buildChannel(channel, in: eng)
         }
         connectInputs(in: eng)

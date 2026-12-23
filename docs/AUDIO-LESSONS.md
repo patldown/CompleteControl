@@ -19,6 +19,14 @@ changing anything in the audio engine or an effect kernel.
 - **Background:** `UIBackgroundModes` needs `audio`, or the lock screen stops routing.
 - **Output:** with an interface plugged in, don't ask for `.defaultToSpeaker` or Bluetooth;
   route to the interface (`AudioRoutingStore.sessionOptions`, `routeToInterface()`).
+- **Open outputs:** the output picker lists every output the interface has
+  (`maximumOutputNumberOfChannels`), but an engine only has the ones iOS had open when it
+  was made. A channel sent past them is never pulled: silent, Out meter flat. Every effect
+  change restarts the engine, so don't set the session category when it's unchanged, wait
+  for the extra outputs before making the engine, and warn on the strip
+  (`outputIsOpen`) when a route still lands past them.
+- **Test failure messages:** CI logs only name failed tests; `scripts/test.sh` prints each
+  unit test's failure message from the result bundle after a failed run.
 
 ## Effects
 

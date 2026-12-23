@@ -52,6 +52,22 @@ if [[ "$WHICH" == "all" || "$WHICH" == "unit" ]]; then
   xcodebuild test-without-building "${COMMON[@]}" \
     -only-testing:"Midi Set ListTests" \
     -resultBundlePath build/UnitTests.xcresult || status=1
+  # The log above names failed tests only; print why each one failed
+  if [[ $status -ne 0 ]]; then
+    echo "▶ Unit test failures"
+    xcrun xcresulttool get test-results tests --path build/UnitTests.xcresult --compact 2>/dev/null \
+      | python3 -c '
+import json, sys
+def walk(node, path):
+    name = node.get("name", "")
+    if node.get("nodeType") == "Failure Message":
+        print(" / ".join(path) + ": " + name)
+    for child in node.get("children", []):
+        walk(child, path + [name] if node.get("nodeType") in ("Test Suite", "Test Case") else path)
+for root in json.load(sys.stdin).get("testNodes", []):
+    walk(root, [])
+' || true
+  fi
 fi
 
 if [[ "$WHICH" == "all" || "$WHICH" == "ui" ]]; then
