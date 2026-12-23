@@ -134,3 +134,142 @@ struct ChannelRouteTests {
         #expect(db[0] > Self.audible && db[1] > Self.audible, "\(db)")
     }
 }
+
+/// The app's own graph builder (the same code the live engine runs), rendered offline with a
+/// mono mic on one input of a 4-input interface. Each test answers one question.
+@Suite("Channel routes, real graph", .serialized)
+@MainActor
+struct RealGraphRouteTests {
+
+    final class Voice: @unchecked Sendable {
+        var phase = 0.0
+        let input: Int
+        let buffer: AVAudioPCMBuffer
+        init(input: Int, format: AVAudioFormat) {
+            self.input = input
+            buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
+        }
+        func fill(_ frames: AVAudioFrameCount) -> UnsafePointer<AudioBufferList> {
+            buffer.frameLength = frames
+            let data = buffer.floatChannelData!
+            for f in 0..<Int(frames) {
+                phase += 2 * .pi * 196 / 48_000
+                var s = 0.0
+                for h in 1...10 { s += cos(Double(h) * phase) / Double(h) }
+                for c in 0..<Int(buffer.format.channelCount) { data[c][f] = c == input ? Float(0.2 * s) : 0 }
+            }
+            return UnsafePointer(buffer.audioBufferList)
+        }
+    }
+
+    struct Result { var db: [Double]; var nans: Int; var meter: Float }
+
+    private func slot(_ type: BuiltInFXType) -> ChannelFXSlot {
+        var s = ChannelFXSlot()
+        s.type = type
+        return s
+    }
+
+    /// Renders `channels` through the real graph; returns the first channel's sides, NaN count
+    /// and its Out meter. Blocks of 128 frames, like a live interface.
+    private func render(_ channels: [AudioChannel], voiceInput: Int = 0) async throws -> Result {
+        let engine = AudioRoutingEngine.shared
+        let out = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let inFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 4))
+        let eng = AVAudioEngine()
+        try eng.enableManualRenderingMode(.offline, format: out, maximumFrameCount: 512)
+        let voice = Voice(input: voiceInput, format: inFormat)
+        _ = eng.inputNode.setManualRenderingInputPCMFormat(inFormat) { frames in voice.fill(frames) }
+        await engine.buildGraphForTesting(in: eng, channels: channels, hardwareIn: inFormat, hardwareOut: out)
+        defer { eng.stop(); engine.teardownForTesting() }
+        eng.prepare()
+        try eng.start()
+
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: eng.manualRenderingFormat, frameCapacity: 512))
+        var sums = [0.0, 0.0], count = 0, nans = 0
+        for block in 0..<800 {
+            _ = try eng.renderOffline(128, to: buffer)
+            guard block >= 400 else { continue }
+            for ch in 0..<2 {
+                let d = buffer.floatChannelData![ch]
+                for i in 0..<Int(buffer.frameLength) {
+                    if d[i].isNaN || d[i].isInfinite { nans += 1; continue }
+                    sums[ch] += Double(d[i]) * Double(d[i])
+                }
+            }
+            count += Int(buffer.frameLength)
+        }
+        let meter = engine.channelOutputLevel(id: channels[0].id)
+        return Result(db: sums.map { 10 * log10(max(1e-20, $0 / Double(max(1, count)))) },
+                      nans: nans, meter: meter)
+    }
+
+    private func vocal(_ types: [BuiltInFXType], stereo: Bool, input: Int = 0) -> AudioChannel {
+        var c = AudioChannel()
+        c.inputIndex = input
+        c.output = OutputRoute(channel: 0, stereo: stereo)
+        for (i, t) in types.enumerated() { c.slots[i] = slot(t) }
+        return c
+    }
+
+    private static let audible = -40.0
+    private static let chain: [BuiltInFXType] = [.levelRider, .fetComp, .tone, .pitchGuide, .reverb]
+
+    @Test func noEffectsStereoOutReachesBothSides() async throws {
+        let r = try await render([vocal([], stereo: true)])
+        #expect(r.db[0] > Self.audible && r.db[1] > Self.audible, "\(r.db)")
+    }
+
+    @Test func pitchGuideMonoOutReachesOutput1() async throws {
+        let r = try await render([vocal([.pitchGuide], stereo: false)])
+        #expect(r.db[0] > Self.audible, "\(r.db)")
+    }
+
+    @Test func pitchGuideStereoOutReachesTheLeft() async throws {
+        let r = try await render([vocal([.pitchGuide], stereo: true)])
+        #expect(r.db[0] > Self.audible, "\(r.db)")
+    }
+
+    @Test func pitchGuideStereoOutReachesTheRight() async throws {
+        let r = try await render([vocal([.pitchGuide], stereo: true)])
+        #expect(r.db[1] > Self.audible, "\(r.db)")
+    }
+
+    @Test func pitchGuideStereoOutMeterMoves() async throws {
+        let r = try await render([vocal([.pitchGuide], stereo: true)])
+        #expect(r.meter > Float(Self.audible), "\(r.meter)")
+    }
+
+    @Test func pitchGuideStereoOutHasNoNaNs() async throws {
+        let r = try await render([vocal([.pitchGuide], stereo: true)])
+        #expect(r.nans == 0, "\(r.nans)")
+    }
+
+    @Test func fullChainMonoOutReachesOutput1() async throws {
+        let r = try await render([vocal(Self.chain, stereo: false)])
+        #expect(r.db[0] > Self.audible, "\(r.db)")
+    }
+
+    @Test func fullChainStereoOutReachesBothSides() async throws {
+        let r = try await render([vocal(Self.chain, stereo: true)])
+        #expect(r.db[0] > Self.audible && r.db[1] > Self.audible, "\(r.db)")
+    }
+
+    @Test func fullChainStereoOutHasNoNaNs() async throws {
+        let r = try await render([vocal(Self.chain, stereo: true)])
+        #expect(r.nans == 0, "\(r.nans)")
+    }
+
+    @Test func pitchGuideStereoOutMicOnInput3ReachesBothSides() async throws {
+        let r = try await render([vocal([.pitchGuide], stereo: true, input: 2)], voiceInput: 2)
+        #expect(r.db[0] > Self.audible && r.db[1] > Self.audible, "\(r.db)")
+    }
+
+    @Test func pitchGuideStereoOutWithASecondChannelReachesBothSides() async throws {
+        var guitar = AudioChannel()
+        guitar.inputIndex = 1
+        guitar.output = OutputRoute(channel: 0, stereo: true)
+        let r = try await render([vocal([.pitchGuide], stereo: true), guitar])
+        #expect(r.db[0] > Self.audible && r.db[1] > Self.audible, "\(r.db)")
+    }
+}

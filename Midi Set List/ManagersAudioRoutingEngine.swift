@@ -336,6 +336,23 @@ final class AudioRoutingEngine {
 
     private func buildGraph(in eng: AVAudioEngine, stereo: AVAudioFormat,
                             hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
+        await buildGraph(in: eng, channels: store.channels, stereo: stereo,
+                         hardwareIn: hardwareIn, hardwareOut: hardwareOut)
+    }
+
+    /// Tests only: the real graph for `channels` in an engine the test renders offline
+    /// (manual rendering, its own input block). Call teardownForTesting() afterwards.
+    func buildGraphForTesting(in eng: AVAudioEngine, channels: [AudioChannel],
+                              hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
+        guard let stereo = AVAudioFormat(standardFormatWithSampleRate: hardwareOut.sampleRate, channels: 2) else { return }
+        await buildGraph(in: eng, channels: channels, stereo: stereo,
+                         hardwareIn: hardwareIn, hardwareOut: hardwareOut)
+    }
+
+    func teardownForTesting() { teardown() }
+
+    private func buildGraph(in eng: AVAudioEngine, channels: [AudioChannel], stereo: AVAudioFormat,
+                            hardwareIn: AVAudioFormat, hardwareOut: AVAudioFormat) async {
         graphs = [:]
         packerBus = [:]
         graphFormat = stereo
@@ -346,7 +363,7 @@ final class AudioRoutingEngine {
         eng.connect(packer, to: eng.outputNode, format: hardwareOut)
         self.packer = packer
 
-        for channel in store.channels {
+        for channel in channels {
             await buildChannel(channel, in: eng)
         }
         connectInputs(in: eng)
