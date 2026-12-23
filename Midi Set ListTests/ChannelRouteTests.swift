@@ -179,7 +179,8 @@ struct RealGraphRouteTests {
         let eng = AVAudioEngine()
         try eng.enableManualRenderingMode(.offline, format: out, maximumFrameCount: 512)
         let voice = Voice(input: voiceInput, format: inFormat)
-        _ = eng.inputNode.setManualRenderingInputPCMFormat(inFormat) { frames in voice.fill(frames) }
+        let inputSet = eng.inputNode.setManualRenderingInputPCMFormat(inFormat) { frames in voice.fill(frames) }
+        try #require(inputSet, "manual input format refused")
         await engine.buildGraphForTesting(in: eng, channels: channels, hardwareIn: inFormat, hardwareOut: out)
         defer { eng.stop(); engine.teardownForTesting() }
         eng.prepare()
@@ -188,7 +189,8 @@ struct RealGraphRouteTests {
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: eng.manualRenderingFormat, frameCapacity: 512))
         var sums = [0.0, 0.0], count = 0, nans = 0
         for block in 0..<800 {
-            _ = try eng.renderOffline(128, to: buffer)
+            let status = try eng.renderOffline(128, to: buffer)
+            try #require(status == .success, "render status \(status.rawValue) at block \(block)")
             guard block >= 400 else { continue }
             for ch in 0..<2 {
                 let d = buffer.floatChannelData![ch]
