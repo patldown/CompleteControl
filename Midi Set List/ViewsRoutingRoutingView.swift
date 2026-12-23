@@ -720,6 +720,18 @@ struct ChannelStripView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
+            if engine.isRunning, !engine.outputIsOpen(channel.output), let open = engine.openOutputCount {
+                // The interface opened fewer outputs than it has: this channel plays nowhere
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("\(channel.output.label) isn't open: only \(open) outputs are, so this channel is silent")
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Reopen") { Task { await engine.start() } }
+                        .buttonStyle(.bordered).controlSize(.mini).tint(.orange)
+                }
+                .font(.caption2)
+            }
             if !channel.output.stereo {
                 Text("Mono out: reverb, delay and harmony stay in the middle")
                     .font(.caption2).foregroundStyle(.secondary)
